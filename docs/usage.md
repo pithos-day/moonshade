@@ -138,6 +138,7 @@ install -Dm644 completions/_moonshade ~/.local/share/zsh/site-functions/_moonsha
 install -Dm644 completions/moonshade.fish ~/.config/fish/completions/moonshade.fish
 ```
 
+- `~/.local/share/man` を探さない man（mandoc など）では、`MANPATH` に足す（例: `export MANPATH="$HOME/.local/share/man:"`。末尾の `:` で既定の場所も探す）
 - bash の補完は、bash-completion が入っていれば、`moonshade` を初めて補完するときに読み込まれる
 - zsh は、`~/.zshrc` の `compinit` より前に `fpath=(~/.local/share/zsh/site-functions $fpath)` を書く
 - システム全体に入れるときの場所は、`/usr/share/man/man1/moonshade.1`・`/usr/share/bash-completion/completions/moonshade`・`/usr/share/zsh/site-functions/_moonshade`・`/usr/share/fish/vendor_completions.d/moonshade.fish`
@@ -145,5 +146,5 @@ install -Dm644 completions/moonshade.fish ~/.config/fish/completions/moonshade.f
 補完するもの:
 
 - オプションの名前と、`-l` の値（`background`・`bottom`・`top`・`overlay`）
-- 壁紙の引数では、ディレクトリと、`.lua`・`.glsl`・`.frag`・`.zip`（大文字・小文字を問わない）のファイルを先に出す。`.glsl`・`.frag` 以外のファイルはすべて Lua の壁紙として読むので、ほかのファイルも補完できる。bash と zsh は、先に出すものが 1 つもないときに、ほかのファイルを出す。fish は、先に出すものの後に、ほかのファイルを続けて出す
+- 壁紙の引数では、ディレクトリと、`.lua`・`.glsl`・`.frag`・`.zip`（大文字・小文字を問わない）のファイルを先に出す。`.glsl`・`.frag` 以外のファイルはすべて Lua の壁紙として読むので、ほかのファイルも補完できる。bash は、先に出すものが 1 つもないときに、ほかのファイルを出す。zsh は `_files -g`、fish は `__fish_complete_suffix` で、先に出すものとほかのファイルを分ける
 - `-o` の出力の名前と、`-f`・`-s`・`-m` の値は補完しない

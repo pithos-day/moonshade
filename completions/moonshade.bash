@@ -21,13 +21,16 @@ _moonshade() {
 
     # Offer directories and wallpaper files first. If there are none, offer all files.
     local IFS=$'\n'
+    # Take directories from compgen -d: [[ -d ]] does not expand a leading ~ in $cur.
     local all=($(compgen -f -- "$cur"))
-    local wallpapers=() path
+    local wallpapers=($(compgen -d -- "$cur"))
+    local -A is_dir=()
+    local path
+    for path in "${wallpapers[@]}"; do
+        is_dir[$path]=1
+    done
     for path in "${all[@]}"; do
-        if [[ -d $path ]]; then
-            wallpapers+=("$path")
-            continue
-        fi
+        [[ -n ${is_dir[$path]} ]] && continue
         case $path in
             *.lua | *.glsl | *.frag | *.[zZ][iI][pP]) wallpapers+=("$path") ;;
         esac
