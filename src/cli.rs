@@ -33,6 +33,84 @@ pub enum LayerName {
     Overlay,
 }
 
+/// `--layer` で受け付ける値。man ページと補完（`man/`・`completions/`）の値は、テストでこれと照合する。
+pub const LAYERS: [(&str, LayerName); 4] = [
+    ("background", LayerName::Background),
+    ("bottom", LayerName::Bottom),
+    ("top", LayerName::Top),
+    ("overlay", LayerName::Overlay),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Opt {
+    Help,
+    Version,
+    Perf,
+    Output,
+    Fps,
+    Scale,
+    Memory,
+    Layer,
+}
+
+pub struct OptSpec {
+    pub opt: Opt,
+    pub short: &'static str,
+    pub long: &'static str,
+}
+
+/// コマンドのオプションの一覧。`parse()` はこの一覧でオプションを見分ける。
+/// man ページと補完（`man/`・`completions/`）のオプションは、テストでこれと照合する。
+pub const OPTIONS: [OptSpec; 8] = [
+    OptSpec {
+        opt: Opt::Help,
+        short: "-h",
+        long: "--help",
+    },
+    OptSpec {
+        opt: Opt::Version,
+        short: "-v",
+        long: "--version",
+    },
+    OptSpec {
+        opt: Opt::Output,
+        short: "-o",
+        long: "--output",
+    },
+    OptSpec {
+        opt: Opt::Fps,
+        short: "-f",
+        long: "--fps",
+    },
+    OptSpec {
+        opt: Opt::Scale,
+        short: "-s",
+        long: "--scale",
+    },
+    OptSpec {
+        opt: Opt::Layer,
+        short: "-l",
+        long: "--layer",
+    },
+    OptSpec {
+        opt: Opt::Memory,
+        short: "-m",
+        long: "--memory",
+    },
+    OptSpec {
+        opt: Opt::Perf,
+        short: "-p",
+        long: "--perf",
+    },
+];
+
+fn find_option(arg: &str) -> Option<Opt> {
+    OPTIONS
+        .iter()
+        .find(|o| arg == o.short || arg == o.long)
+        .map(|o| o.opt)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub fps: f64,
@@ -67,15 +145,22 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ParseResult, Str
     let mut positional = Vec::new();
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "-h" | "--help" => return Ok(ParseResult::Help),
-            "-v" | "--version" => return Ok(ParseResult::Version),
-            "-p" | "--perf" => perf = true,
-            "-o" | "--output" => {
+        let Some(opt) = find_option(&arg) else {
+            if arg.starts_with('-') && arg != "-" {
+                return Err(format!("unknown option: {arg}"));
+            }
+            positional.push(arg);
+            continue;
+        };
+        match opt {
+            Opt::Help => return Ok(ParseResult::Help),
+            Opt::Version => return Ok(ParseResult::Version),
+            Opt::Perf => perf = true,
+            Opt::Output => {
                 let v = iter.next().ok_or(format!("{arg} requires a value"))?;
                 output = OutputSelector::Name(v);
             }
-            "-f" | "--fps" => {
+            Opt::Fps => {
                 let v = iter.next().ok_or(format!("{arg} requires a value"))?;
                 fps = v
                     .parse::<f64>()
@@ -83,7 +168,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ParseResult, Str
                     .filter(|f| f.is_finite() && *f > 0.0)
                     .ok_or_else(|| format!("invalid {arg} value: {v}"))?;
             }
-            "-s" | "--scale" => {
+            Opt::Scale => {
                 let v = iter.next().ok_or(format!("{arg} requires a value"))?;
                 render_scale = v
                     .parse::<f64>()
@@ -93,7 +178,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ParseResult, Str
                         format!("invalid {arg} value: {v} (must be {SCALE_MIN} to {SCALE_MAX})")
                     })?;
             }
-            "-m" | "--memory" => {
+            Opt::Memory => {
                 let v = iter.next().ok_or(format!("{arg} requires a value"))?;
                 let mib = v
                     .parse::<u64>()
@@ -102,18 +187,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ParseResult, Str
                     .ok_or_else(|| format!("invalid {arg} value: {v} (MiB, 0 for no limit)"))?;
                 memory_limit = (mib != 0).then(|| mib * MIB);
             }
-            "-l" | "--layer" => {
+            Opt::Layer => {
                 let v = iter.next().ok_or(format!("{arg} requires a value"))?;
-                layer = match v.as_str() {
-                    "background" => LayerName::Background,
-                    "bottom" => LayerName::Bottom,
-                    "top" => LayerName::Top,
-                    "overlay" => LayerName::Overlay,
-                    _ => return Err(format!("invalid {arg} value: {v}")),
-                };
+                layer = LAYERS
+                    .iter()
+                    .find(|(name, _)| *name == v)
+                    .map(|(_, l)| *l)
+                    .ok_or_else(|| format!("invalid {arg} value: {v}"))?;
             }
-            s if s.starts_with('-') && s != "-" => return Err(format!("unknown option: {s}")),
-            _ => positional.push(arg),
         }
     }
     let script = match <[String; 1]>::try_from(positional) {
@@ -140,6 +221,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ParseResult, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn p(args: &[&str]) -> Result<ParseResult, String> {
         parse(args.iter().map(|s| s.to_string()))
@@ -245,6 +327,102 @@ mod tests {
         assert!(p(&["-m", "18446744073709551616", "a.lua"]).is_err());
         assert!(p(&["-m"]).is_err());
         assert!(p(&["a.lua", "--memory"]).is_err());
+    }
+
+    /// `text` の中の、`prefix` の直後に続く英小文字と `-` の並びを集める（空のものは除く）。
+    fn names_after(text: &str, prefix: &str) -> BTreeSet<String> {
+        text.match_indices(prefix)
+            .map(|(i, _)| {
+                text[i + prefix.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                    .collect::<String>()
+            })
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+
+    fn long_names() -> BTreeSet<String> {
+        OPTIONS.iter().map(|o| o.long[2..].to_string()).collect()
+    }
+
+    fn layer_list() -> String {
+        LAYERS.map(|(name, _)| name).join(" ")
+    }
+
+    #[test]
+    fn options_and_layers_are_unique() {
+        assert_eq!(long_names().len(), OPTIONS.len());
+        let shorts: BTreeSet<_> = OPTIONS.iter().map(|o| o.short).collect();
+        assert_eq!(shorts.len(), OPTIONS.len());
+        let opts: Vec<_> = OPTIONS.iter().map(|o| o.opt).collect();
+        for (i, o) in opts.iter().enumerate() {
+            assert!(!opts[i + 1..].contains(o), "{o:?}");
+        }
+        for o in &OPTIONS {
+            assert!(USAGE.contains(&format!("[{}", o.short)), "{}", o.short);
+            assert_eq!(find_option(o.short), Some(o.opt));
+            assert_eq!(find_option(o.long), Some(o.opt));
+        }
+        for (name, layer) in LAYERS {
+            assert_eq!(run(&["-l", name, "a.lua"]).layer, layer);
+        }
+        assert!(USAGE.contains(&format!("[-l {}]", layer_list().replace(' ', "|"))));
+    }
+
+    #[test]
+    fn man_page_matches_options() {
+        let man = include_str!("../man/moonshade.1");
+        assert_eq!(names_after(man, "\\-\\-"), long_names());
+        for o in &OPTIONS {
+            let item = format!(".BR \\{} \", \" \\-\\{}", o.short, &o.long[1..]);
+            assert!(man.contains(&item), "{item}");
+        }
+        for (name, _) in LAYERS {
+            assert!(man.contains(&format!(".BR {name}")) || man.contains(&format!(".B {name}")));
+        }
+    }
+
+    #[test]
+    fn bash_completion_matches_options() {
+        let bash = include_str!("../completions/moonshade.bash");
+        assert_eq!(names_after(bash, "--"), long_names());
+        for o in &OPTIONS {
+            assert!(
+                bash.contains(&format!("{} {}", o.short, o.long)),
+                "{}",
+                o.long
+            );
+        }
+        assert!(bash.contains(&format!("'{}'", layer_list())));
+    }
+
+    #[test]
+    fn zsh_completion_matches_options() {
+        let zsh = include_str!("../completions/_moonshade");
+        assert_eq!(names_after(zsh, "--"), long_names());
+        for o in &OPTIONS {
+            assert!(
+                zsh.contains(&format!("{{{},{}}}", o.short, o.long)),
+                "{}",
+                o.long
+            );
+        }
+        assert!(zsh.contains(&format!(":layer:({})", layer_list())));
+    }
+
+    #[test]
+    fn fish_completion_matches_options() {
+        let fish = include_str!("../completions/moonshade.fish");
+        assert_eq!(names_after(fish, "-l "), long_names());
+        for o in &OPTIONS {
+            assert!(
+                fish.contains(&format!("-s {} -l {}", &o.short[1..], &o.long[2..])),
+                "{}",
+                o.long
+            );
+        }
+        assert!(fish.contains(&format!("-a '{}'", layer_list())));
     }
 
     #[test]

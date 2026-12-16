@@ -18,6 +18,8 @@ cargo build --release
 cp target/release/moonshade ~/.local/bin/
 ```
 
+man ページ（`man/moonshade.1`）と、bash・zsh・fish の補完（`completions/`）もある。入れ方は [docs/usage.md](docs/usage.md#man-ページとシェルの補完)。
+
 ## 使い方
 
 ```sh

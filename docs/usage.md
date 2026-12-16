@@ -126,3 +126,24 @@ spawn-at-startup "sh" "-c" "while :; do moonshade ~/.config/moonshade/geometry.l
 ```
 
 systemd を使っている環境なら、ユーザーユニットに `Restart=on-failure` を付けて動かしてもよい。
+
+## man ページとシェルの補完
+
+man ページは `man/moonshade.1`（英語）、補完は `completions/` にある。リポジトリのルートで、次のように入れる。
+
+```sh
+install -Dm644 man/moonshade.1 ~/.local/share/man/man1/moonshade.1
+install -Dm644 completions/moonshade.bash ~/.local/share/bash-completion/completions/moonshade
+install -Dm644 completions/_moonshade ~/.local/share/zsh/site-functions/_moonshade
+install -Dm644 completions/moonshade.fish ~/.config/fish/completions/moonshade.fish
+```
+
+- bash の補完は、bash-completion が入っていれば、`moonshade` を初めて補完するときに読み込まれる
+- zsh は、`~/.zshrc` の `compinit` より前に `fpath=(~/.local/share/zsh/site-functions $fpath)` を書く
+- システム全体に入れるときの場所は、`/usr/share/man/man1/moonshade.1`・`/usr/share/bash-completion/completions/moonshade`・`/usr/share/zsh/site-functions/_moonshade`・`/usr/share/fish/vendor_completions.d/moonshade.fish`
+
+補完するもの:
+
+- オプションの名前と、`-l` の値（`background`・`bottom`・`top`・`overlay`）
+- 壁紙の引数では、ディレクトリと、`.lua`・`.glsl`・`.frag`・`.zip`（大文字・小文字を問わない）のファイルを先に出す。`.glsl`・`.frag` 以外のファイルはすべて Lua の壁紙として読むので、ほかのファイルも補完できる。bash と zsh は、先に出すものが 1 つもないときに、ほかのファイルを出す。fish は、先に出すものの後に、ほかのファイルを続けて出す
+- `-o` の出力の名前と、`-f`・`-s`・`-m` の値は補完しない

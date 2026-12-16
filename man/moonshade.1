@@ -1,0 +1,108 @@
+.TH MOONSHADE 1 "" "moonshade" "User Commands"
+.SH NAME
+moonshade \- live wallpaper written in Lua or GLSL for Wayland
+.SH SYNOPSIS
+.B moonshade
+.RB [ \-h ]
+.RB [ \-v ]
+.RB [ \-o
+.IR OUTPUT ]
+.RB [ \-f
+.IR FPS ]
+.RB [ \-s
+.IR SCALE ]
+.RB [ \-l
+.BR background | bottom | top | overlay ]
+.RB [ \-m
+.IR MIB ]
+.RB [ \-p ]
+.I wallpaper
+.SH DESCRIPTION
+.B moonshade
+draws a live wallpaper on a Wayland compositor that supports wlr-layer-shell.
+.PP
+A file whose extension is
+.B .glsl
+or
+.B .frag
+is read as a GLSL wallpaper.
+Any other file is read as a Lua wallpaper.
+A directory or a
+.B .zip
+file is read through the one of
+.BR main.glsl ,
+.B main.frag
+and
+.B main.lua
+that it contains.
+.PP
+When the wallpaper file, or a file it uses, is saved, the wallpaper is reloaded.
+.SH OPTIONS
+.TP
+.BR \-o ", " \-\-output " " \fIOUTPUT\fR
+Draw only on the output named
+.I OUTPUT
+(for example DP-1).
+By default, draw on all outputs.
+.TP
+.BR \-f ", " \-\-fps " " \fIFPS\fR
+Upper limit of the frame rate.
+The default is 60.
+.TP
+.BR \-s ", " \-\-scale " " \fISCALE\fR
+Render at
+.I SCALE
+times the resolution of the output, from 0.25 to 2.
+The default is 1.
+.TP
+.BR \-l ", " \-\-layer " " \fILAYER\fR
+The layer to draw on:
+.BR background ,
+.BR bottom ,
+.B top
+or
+.BR overlay .
+The default is
+.BR background .
+.TP
+.BR \-m ", " \-\-memory " " \fIMIB\fR
+The limit, in MiB, for the Lua heap and for the pixels of decoded images,
+each counted separately.
+The default is 1024.
+0 means no limit.
+.TP
+.BR \-p ", " \-\-perf
+Print the load of the wallpaper to standard error every second.
+.TP
+.BR \-h ", " \-\-help
+Print the usage and exit.
+.TP
+.BR \-v ", " \-\-version
+Print the name and the version on one line and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+The usage or the version was printed with
+.B \-h
+or
+.BR \-v .
+.TP
+.B 1
+An error that no other exit status covers,
+such as a wallpaper that cannot be read at startup
+or a lost connection to Wayland.
+.TP
+.B 2
+Wrong usage.
+The usage is printed.
+.TP
+.B 3
+The wallpaper script did not return for 5 seconds.
+.PP
+After startup, an error in the wallpaper does not end
+.BR moonshade .
+It keeps the last frame and resumes when the file is fixed and saved.
+Stop it with a signal such as SIGTERM.
+.SH SEE ALSO
+The documentation (in Japanese):
+https://github.com/pithos-day/moonshade/tree/main/docs

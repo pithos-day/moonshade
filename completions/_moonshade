@@ -1,0 +1,13 @@
+#compdef moonshade
+
+# _files tries the files matching -g and directories first, and all files if none match.
+_arguments \
+  '(- :)'{-h,--help}'[print the usage and exit]' \
+  '(- :)'{-v,--version}'[print the name and the version and exit]' \
+  '(-o --output)'{-o,--output}'[draw only on this output]:output name: ' \
+  '(-f --fps)'{-f,--fps}'[upper limit of the frame rate]:fps: ' \
+  '(-s --scale)'{-s,--scale}'[render scale, from 0.25 to 2]:scale: ' \
+  '(-l --layer)'{-l,--layer}'[layer to draw on]:layer:(background bottom top overlay)' \
+  '(-m --memory)'{-m,--memory}'[memory limit in MiB, 0 for no limit]:MiB: ' \
+  '(-p --perf)'{-p,--perf}'[print the load to standard error every second]' \
+  ':wallpaper:_files -g "*.(lua|glsl|frag|(#i)zip)(-.)"'
