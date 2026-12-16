@@ -1,5 +1,6 @@
 -- PC で鳴っている音に合わせて、円く並んだ棒が伸び縮みする壁紙。内側の輪は波形、中心の光は低音。
 -- スペクトルは audio.spectrum、波形は audio.wave で読む。音が鳴っていない間は、棒がゆっくり呼吸する。
+-- @moonshade 1
 
 local BARS = 96
 local sin, cos, pi, max, exp = math.sin, math.cos, math.pi, math.max, math.exp

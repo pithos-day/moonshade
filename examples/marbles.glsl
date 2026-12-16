@@ -3,6 +3,7 @@
 // images/aero-meadow.jpg は Blender（Cycles）で描いた 2:1 の正距円筒図法の画像。
 // 好きなパノラマに差し替えてよい。
 // @iChannel0 images/aero-meadow.jpg type=cubemap
+// @moonshade 1
 
 const int BALLS = 6;
 const float PI = 3.14159265;

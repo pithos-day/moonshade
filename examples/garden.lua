@@ -2,6 +2,7 @@
 -- 空と丘は gradient、太陽の光は radial、丘は細い四角形（polygon）を並べて描く。
 -- 草は triangle、花びらは回した ellipse、舞う花びらは angle を渡した rect、月は arc。
 -- 風の強さと向きは noise で決める。
+-- @moonshade 1
 
 local HILLS = {
   -- 高さ（画面の高さに対する割合）、起伏、上の色、下の色

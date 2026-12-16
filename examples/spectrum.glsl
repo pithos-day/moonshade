@@ -2,6 +2,7 @@
 // 音は iChannel0 のテクスチャーで読む（y = 0 の行がスペクトル、y = 1 の行が波形）。
 // 音が鳴っていない間は、帯がゆっくり揺れる。
 // @iChannel0 audio
+// @moonshade 1
 
 float spectrum(float x) {
     // 低い音ほど広く取る（左端が 0Hz、右端が約 9kHz）。

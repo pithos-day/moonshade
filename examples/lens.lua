@@ -2,6 +2,7 @@
 -- 背景は image で画面いっぱいに広げ、ルーペの中は subimage で画像の一部を拡大して描く。
 -- images/topo.jpg は等高線の画像（numpy で作ったもの）。好きな画像に差し替えてよい。
 -- @image photo images/topo.jpg filter=linear
+-- @moonshade 1
 
 local ZOOM = 2.5       -- ルーペの倍率
 local SIZE = 0.3       -- ルーペの大きさ（画面の高さに対する割合）

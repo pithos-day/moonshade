@@ -2,6 +2,7 @@
 // 星雲の空は Cubemap A（sky.glsl）に描き、ここでは背景と、惑星を照らす周りの光に使う。
 // @cubemapA sky.glsl
 // @iChannel0 cubemapA filter=linear
+// @moonshade 1
 
 const float PI = 3.14159265;
 const vec3 SUN = vec3(0.8, 0.35, -0.5);
