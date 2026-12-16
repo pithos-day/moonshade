@@ -11,13 +11,12 @@ moonshade の版の付け方は [Semantic Versioning](https://semver.org/lang/ja
 - Lua の API: コールバック、描画関数、`screen`・`mouse`、キーボード・音・時刻・ノイズ、先頭のコメントに書く指定（`@image`・`@keep`）。[Lua の壁紙](lua.md)を参照
 - GLSL の uniform と、先頭のコメントに書く指定（`@iChannel0`〜`@iChannel3`・`@bufferA`〜`@bufferD`・`@common`・`@cubemap`）。[GLSL の壁紙](shader.md)を参照
 - Lua の壁紙のサンドボックスで使えるライブラリ。[「サンドボックス」](lua.md#サンドボックス)を参照
-- 終了コード
-  - 1: 起動時に壁紙を読めないときなど、エラーで終了した
-  - 2: 使い方の誤り
-  - 3: スクリプトが戻ってこない（[「自動起動」](usage.md#自動起動)の、起動し直すループで使う）
+- 終了コードの 0・1・2・3 の意味。[「終了コード」](usage.md#終了コード)を参照
+  - 1 は「2・3 以外のエラーで終了した」ことを表す。どの理由で 1 になるかの一覧は含めない
+  - 3 は、[「自動起動」](usage.md#自動起動)の、起動し直すループで使う
 - `--perf` の出力のうち、標準エラー出力が端末でないときの key=value の形。[「負荷を見る」](usage.md#負荷を見る)を参照
   - key を足すのは、互換性のある変更とする
-  - key の名前を変えること、key を消すことは、互換性のない変更とする
+  - key の名前を変えること、key を消すこと、値の意味や単位を変えることは、互換性のない変更とする
 - layer-shell の namespace と、音声の取り込みのアプリ名（どちらも `moonshade`）。コンポジターのルールやミキサーで照合されるため
 
 ## 制限の値
@@ -31,5 +30,6 @@ moonshade の版の付け方は [Semantic Versioning](https://semver.org/lang/ja
 
 - エラーメッセージの文言。docs に例として書いた文言（`not enough memory` など）も含む
 - `--perf` の出力のうち、標準エラー出力が端末のときの表示
+- panic で終了したとき（Rust の既定で終了コード 101）と、シグナルで止めたとき。panic はバグとして直す
 - ビルドに使う Rust の版と、依存ライブラリ。最低限の Rust の版（MSRV）は約束しない。ビルドは `rust-toolchain.toml` に書いた版で行う
 - 開発用の環境変数（`MOONSHADE_BENCH_FRAMES` などの `MOONSHADE_` で始まるもの）と、`--features gpu-bench`
