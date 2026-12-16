@@ -1,6 +1,6 @@
 # 変更履歴
 
-版ごとの変更を記録する。版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に従う。1.0.0 より前は、マイナーバージョンを上げるときに互換性のない変更を含むことがある。
+版ごとの変更を記録する。版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に従う。1.0.0 より前は、マイナーバージョンを上げるときに互換性のない変更を含むことがある。互換性を保つ範囲は [docs/compatibility.md](docs/compatibility.md) を参照。
 
 ## [0.3.0] - 2026-12-04
 
