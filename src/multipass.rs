@@ -444,6 +444,16 @@ mod tests {
                 "a.glsl:1: @common can only be written in the Image file",
             ),
             (
+                "// @bufferA a.glsl\n",
+                &[("a.glsl", "// @moonshade 0\n")],
+                "a.glsl:1: @moonshade can only be written in the Image file",
+            ),
+            (
+                "// @common c.glsl\n",
+                &[("c.glsl", "// @moonshade 0\n")],
+                "c.glsl:1: @moonshade cannot be written in the Common file",
+            ),
+            (
                 "// @common c.glsl\n",
                 &[("c.glsl", "// @iChannel1 x.png\n")],
                 "c.glsl:1: @iChannel1 cannot be written in the Common file",

@@ -8,8 +8,8 @@ moonshade の版の付け方は [Semantic Versioning](https://semver.org/lang/ja
 
 - コマンドのオプション（`-o`・`-f`・`-s`・`-l`・`-m`・`-p`・`-h`・`-v` と、その長い名前）と、その意味。[README](../README.md#使い方)を参照
 - 壁紙の渡し方: 拡張子による Lua と GLSL の見分け方、ディレクトリと zip ファイル、入口の `main.glsl`・`main.frag`・`main.lua`。[「ディレクトリと zip ファイル」](usage.md#ディレクトリと-zip-ファイル)を参照
-- Lua の API: コールバック、描画関数、`screen`・`mouse`、キーボード・音・時刻・ノイズ、先頭のコメントに書く指定（`@image`・`@keep`）。[Lua の壁紙](lua.md)を参照
-- GLSL の uniform と、先頭のコメントに書く指定（`@iChannel0`〜`@iChannel3`・`@bufferA`〜`@bufferD`・`@common`・`@cubemap`）。[GLSL の壁紙](shader.md)を参照
+- Lua の API: コールバック、描画関数、`screen`・`mouse`、キーボード・音・時刻・ノイズ、先頭のコメントに書く指定（`@image`・`@keep`・`@moonshade`）。[Lua の壁紙](lua.md)を参照
+- GLSL の uniform と、先頭のコメントに書く指定（`@iChannel0`〜`@iChannel3`・`@bufferA`〜`@bufferD`・`@common`・`@cubemap`・`@moonshade`）。[GLSL の壁紙](shader.md)を参照
 - Lua の壁紙のサンドボックスで使えるライブラリ。[「サンドボックス」](lua.md#サンドボックス)を参照
 - 終了コードの 0・1・2・3 の意味。[「終了コード」](usage.md#終了コード)を参照
   - 1 は「ほかの終了コードに当たらないエラーで終了した」ことを表す。どの理由で 1 になるかの一覧は含めない
