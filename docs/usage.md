@@ -146,5 +146,5 @@ install -Dm644 completions/moonshade.fish ~/.config/fish/completions/moonshade.f
 補完するもの:
 
 - オプションの名前と、`-l` の値（`background`・`bottom`・`top`・`overlay`）
-- 壁紙の引数では、ディレクトリと、`.lua`・`.glsl`・`.frag`・`.zip`（大文字・小文字を問わない）のファイルを先に出す。`.glsl`・`.frag` 以外のファイルはすべて Lua の壁紙として読むので、ほかのファイルも補完できる。bash は、先に出すものが 1 つもないときに、ほかのファイルを出す。zsh は `_files -g`、fish は `__fish_complete_suffix` で、先に出すものとほかのファイルを分ける
+- 壁紙の引数では、ディレクトリと、`.lua`・`.glsl`・`.frag`・`.zip`（大文字・小文字を問わない）のファイルを先に出す。`.glsl`・`.frag` 以外のファイルはすべて Lua の壁紙として読むので、ほかのファイルも補完できる。bash と zsh は、先に出すものが 1 つもないときに、ほかのファイルを出す。fish は、先に出すものの後に、ほかのファイルを続けて出す
 - `-o` の出力の名前と、`-f`・`-s`・`-m` の値は補完しない
