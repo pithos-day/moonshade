@@ -1,0 +1,77 @@
+# v* のタグを push すると、CHANGELOG.md の節を本文にし、バイナリの tar.gz を添付した
+# 下書きのリリースを作る。公開は手で行う（#168）
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_ABOUT_VERSION: 0.9.3
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  build:
+    # ubuntu-24.04 でビルドすると、要求する glibc は 2.35 まで（#168 の計測）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: タグ・Cargo.toml・CHANGELOG の版を確かめ、リリースの本文を作る
+        run: |
+          mkdir -p dist
+          scripts/release-notes.sh "$GITHUB_REF_NAME" > dist/notes.md
+      - name: Wayland・EGL・xkbcommon のライブラリを入れる
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libegl-dev libxkbcommon-dev
+      - name: rust-toolchain.toml の版の Rust を入れる
+        run: rustup toolchain install
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: cargo-about を入れる
+        run: cargo install cargo-about --version "$CARGO_ABOUT_VERSION" --locked --features cli
+      - name: tar.gz と sha256 を作る
+        run: |
+          name="moonshade-${GITHUB_REF_NAME#v}-$TARGET"
+          dir="dist/$name"
+          mkdir -p "$dir/man" "$dir/completions"
+          cp target/release/moonshade LICENSE README.md "$dir/"
+          cargo about generate --locked --fail about.hbs -o "$dir/THIRD_PARTY_LICENSES.txt"
+          cp man/moonshade.1 "$dir/man/"
+          cp completions/moonshade.bash completions/_moonshade completions/moonshade.fish "$dir/completions/"
+          tar -C dist --sort=name --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          tar -tzvf "dist/$name.tar.gz"
+          cat "dist/$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            dist/notes.md
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      # リリースを作るのに要る
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: 下書きのリリースを作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file dist/notes.md \
+            dist/*.tar.gz dist/*.tar.gz.sha256
