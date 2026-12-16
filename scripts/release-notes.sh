@@ -1,6 +1,8 @@
 #!/bin/sh
 # リリースのタグ・Cargo.toml の version・CHANGELOG.md の節の見出しが同じ版かを確かめ、
 # その版の節の中身（見出しの行を除く）を標準出力に出す。食い違うと終了コード 1 で終わる（#168）
+# 相対リンクは、リリースのページでも開けるように https://github.com/<リポジトリ>/blob/<タグ>/<パス> にする。
+# リポジトリは環境変数 GITHUB_REPOSITORY（GitHub Actions が設定する）、なければ pithos-day/moonshade
 #
 # 使い方: scripts/release-notes.sh <タグ> [Cargo.toml] [CHANGELOG.md]
 set -eu
@@ -45,4 +47,8 @@ grep -q "^## \[$(printf '%s' "$version" | sed 's/[.]/\\./g')\] - " "$changelog" 
     fail "no section '## [$version] - <date>' in $changelog"
 [ -n "$notes" ] || fail "section '## [$version]' in $changelog is empty"
 
-printf '%s\n' "$notes"
+# "](パス)" のうち、スキーム（https: など）・"#"・"/" で始まらないものを書き換える
+repository=${GITHUB_REPOSITORY:-pithos-day/moonshade}
+printf '%s\n' "$notes" |
+    BASE="https://github.com/$repository/blob/$tag/" perl -CSD -pe \
+        's{\]\((?![A-Za-z][A-Za-z0-9+.-]*:|#|/)([^)\s]+)\)}{]($ENV{BASE}$1)}g'
