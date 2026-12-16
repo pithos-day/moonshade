@@ -18,10 +18,12 @@
 //! -- @keep
 //! ```
 //!
+//! どちらの壁紙にも、対応する moonshade の版を `@moonshade 1` か `@moonshade 1.2` と書ける（#165）。
+//!
 //! - ファイルの先頭から、コメント（行コメント・ブロックコメント）と空行が続く間に書く。
 //!   それより後ろの行コメントに書いた指定はエラーにする
 //! - 大文字・小文字を問わず `@ichannel` か `@image` で始まる名前（シェーダーでは `@buffer`・`@common`・`@cubemap` も、
-//!   Lua では `@keep` も）だけを指定として確かめる。それ以外の `@author` などは、ただのコメントとして無視する
+//!   Lua では `@keep` も、どちらでも `@moonshade` も）だけを指定として確かめる。それ以外の `@author` などは、ただのコメントとして無視する
 
 use std::path::{Path, PathBuf};
 
@@ -180,6 +182,64 @@ impl FileDecl {
     }
 }
 
+/// `@moonshade` に書く、壁紙が対応する moonshade の版（#165）。マイナーバージョンを省くと 0。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// 書かれた `@moonshade` の版と、その行。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VersionDecl {
+    pub version: Version,
+    pub line: usize,
+}
+
+impl Version {
+    /// `1` か `1.2` を読む。パッチバージョンや数字でないものは None。
+    fn parse(s: &str) -> Option<Self> {
+        let number = |t: &str| {
+            (!t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| t.parse().ok())
+                .flatten()
+        };
+        let (major, minor) = match s.split_once('.') {
+            Some((major, minor)) => (number(major)?, number(minor)?),
+            None => (number(s)?, 0),
+        };
+        Some(Self { major, minor })
+    }
+
+    /// `CARGO_PKG_VERSION` のような `MAJOR.MINOR.PATCH` から、メジャーとマイナーを読む。
+    fn of_package(pkg: &str) -> Self {
+        let mut parts = pkg.split('.').map(|t| t.parse().unwrap_or(0));
+        Self {
+            major: parts.next().unwrap_or(0),
+            minor: parts.next().unwrap_or(0),
+        }
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// 壁紙が対応する版が、この本体（`package` は `CARGO_PKG_VERSION` の形）より新しければエラーにする。
+fn check_version(decl: Option<VersionDecl>, package: &str) -> Result<(), String> {
+    let Some(VersionDecl { version, line }) = decl else {
+        return Ok(());
+    };
+    if version > Version::of_package(package) {
+        return Err(format!(
+            "{line}: @moonshade: this wallpaper needs moonshade {version} or later (this is {package})"
+        ));
+    }
+    Ok(())
+}
+
 /// シェーダーの壁紙のファイルの指定。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GlslHeader {
@@ -194,10 +254,13 @@ pub struct GlslHeader {
     pub common: Option<FileDecl>,
     /// `@cubemapA`（#72）。
     pub cubemap: Option<FileDecl>,
+    /// `@moonshade`（#165）。書かなければ None（1 とみなす）。
+    pub moonshade: Option<VersionDecl>,
 }
 
 impl GlslHeader {
-    /// `@bufferA`〜`D`・`@common`・`@cubemapA` の、最初に書かれた行。どれもなければ None。
+    /// `@bufferA`〜`D`・`@common`・`@cubemapA`・`@moonshade` の、最初に書かれた行。どれもなければ None。
+    /// どれも Image のファイルにだけ書ける。
     pub fn first_pass_decl(&self) -> Option<(usize, String)> {
         let buffers = self.buffers.iter().enumerate().filter_map(|(i, d)| {
             d.as_ref()
@@ -208,9 +271,14 @@ impl GlslHeader {
             .cubemap
             .iter()
             .map(|d| (d.line, format!("@{CUBEMAP_NAME}")));
+        let moonshade = self
+            .moonshade
+            .iter()
+            .map(|d| (d.line, "@moonshade".to_string()));
         buffers
             .chain(common)
             .chain(cubemap)
+            .chain(moonshade)
             .min_by_key(|(line, _)| *line)
     }
 
@@ -248,6 +316,8 @@ enum Item {
     Cubemap(FileDecl),
     /// Lua の `@keep`（#83）。値は行番号。
     Keep(usize),
+    /// `@moonshade`（#165）。
+    Moonshade(VersionDecl),
 }
 
 /// Lua の壁紙のファイルの指定。
@@ -256,6 +326,8 @@ pub struct LuaHeader {
     pub images: Vec<ImageSpec>,
     /// `@keep`: 前のフレームの絵を残す（#83）。
     pub keep: bool,
+    /// `@moonshade`（#165）。書かなければ None（1 とみなす）。
+    pub moonshade: Option<VersionDecl>,
 }
 
 /// 絶対パスはそのまま、先頭の `~/` は `$HOME` に置き換え、それ以外は壁紙のファイルのディレクトリから。
@@ -273,6 +345,11 @@ fn resolve_path(path: &str, wallpaper: &Path, home: Option<&std::ffi::OsStr>) ->
 /// Lua の壁紙のファイルから画像と `@keep` の指定を読む。エラーは `行番号: 内容` の形で返す。
 /// シェーダーの壁紙は `parse_glsl` を使う（ここではバッファーの指定を受け付けない）。
 pub fn parse(src: &str, syntax: Syntax) -> Result<LuaHeader, String> {
+    parse_for(src, syntax, env!("CARGO_PKG_VERSION"))
+}
+
+/// `parse` の本体。`package` は本体の版（`CARGO_PKG_VERSION` の形）。
+fn parse_for(src: &str, syntax: Syntax, package: &str) -> Result<LuaHeader, String> {
     let mut h = LuaHeader::default();
     for item in items(src, syntax)? {
         match item {
@@ -283,6 +360,7 @@ pub fn parse(src: &str, syntax: Syntax) -> Result<LuaHeader, String> {
                 }
                 h.keep = true;
             }
+            Item::Moonshade(d) => set_moonshade(&mut h.moonshade, d)?,
             Item::BufferRef(r) => {
                 return Err(format!("{}: buffers can only be used in shaders", r.line));
             }
@@ -304,11 +382,25 @@ pub fn parse(src: &str, syntax: Syntax) -> Result<LuaHeader, String> {
             }
         }
     }
+    check_version(h.moonshade, package)?;
     Ok(h)
+}
+
+fn set_moonshade(slot: &mut Option<VersionDecl>, d: VersionDecl) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("{}: @moonshade is specified twice", d.line));
+    }
+    *slot = Some(d);
+    Ok(())
 }
 
 /// シェーダーの壁紙のファイルから、画像とバッファーの指定を読む。エラーは `行番号: 内容` の形で返す。
 pub fn parse_glsl(src: &str) -> Result<GlslHeader, String> {
+    parse_glsl_for(src, env!("CARGO_PKG_VERSION"))
+}
+
+/// `parse_glsl` の本体。`package` は本体の版（`CARGO_PKG_VERSION` の形）。
+fn parse_glsl_for(src: &str, package: &str) -> Result<GlslHeader, String> {
     let mut h = GlslHeader::default();
     for item in items(src, Syntax::Glsl)? {
         match item {
@@ -339,12 +431,14 @@ pub fn parse_glsl(src: &str) -> Result<GlslHeader, String> {
                 }
                 h.cubemap = Some(d);
             }
+            Item::Moonshade(d) => set_moonshade(&mut h.moonshade, d)?,
             // @keep は Lua の指定としてだけ読むので、ここには来ない。
             Item::Keep(line) => {
                 return Err(format!("{line}: @keep can only be used in Lua wallpapers"));
             }
         }
     }
+    check_version(h.moonshade, package)?;
     Ok(h)
 }
 
@@ -443,7 +537,7 @@ fn block_comment_start(t: &str, syntax: Syntax) -> Option<(String, usize)> {
     }
 }
 
-/// 行コメントの中身が `@ichannel…` か `@image…`（シェーダーでは `@buffer…`・`@common…`・`@cubemap…` も、
+/// 行コメントの中身が `@ichannel…` か `@image…` か `@moonshade…`（シェーダーでは `@buffer…`・`@common…`・`@cubemap…` も、
 /// Lua では `@keep…` も）で始まっていれば、その名前。
 fn directive_name(comment: &str, syntax: Syntax) -> Option<&str> {
     let rest = comment.trim_start().strip_prefix('@')?;
@@ -451,6 +545,7 @@ fn directive_name(comment: &str, syntax: Syntax) -> Option<&str> {
     let lower = name.to_ascii_lowercase();
     let known = lower.starts_with("ichannel")
         || lower.starts_with("image")
+        || lower.starts_with("moonshade")
         || (syntax == Syntax::Lua && lower.starts_with("keep"))
         || (syntax == Syntax::Glsl
             && (lower.starts_with("buffer")
@@ -567,6 +662,11 @@ fn directive(comment: &str, syntax: Syntax, line: usize) -> Result<Option<Item>,
     if lower.starts_with("buffer") || lower.starts_with("common") || lower.starts_with("cubemap") {
         return file_decl(name, args, line).map(Some);
     }
+    if lower.starts_with("moonshade") {
+        return moonshade_decl(name, &args)
+            .map(|version| Some(Item::Moonshade(VersionDecl { version, line })))
+            .map_err(err);
+    }
     if syntax == Syntax::Lua && lower.starts_with("keep") {
         return keep_decl(name, &args)
             .map(|()| Some(Item::Keep(line)))
@@ -627,6 +727,22 @@ fn no_options(path: &str, mut args: impl Iterator<Item = String>) -> Result<(), 
         Some(opt) => Err(format!("{path} takes no options, got {opt:?}")),
         None => Ok(()),
     }
+}
+
+/// `@moonshade` を確かめる。引数は版 1 つ（`1` か `1.2`）。
+fn moonshade_decl(name: &str, args: &[String]) -> Result<Version, String> {
+    if name != "moonshade" {
+        return Err(format!("unknown directive @{name} (use @moonshade)"));
+    }
+    let [arg, rest @ ..] = args else {
+        return Err("@moonshade: expected a version (e.g. @moonshade 1)".into());
+    };
+    if let Some(extra) = rest.first() {
+        return Err(format!("@moonshade: unexpected argument {extra:?}"));
+    }
+    Version::parse(arg).ok_or_else(|| {
+        format!("@moonshade: invalid version {arg:?} (write MAJOR or MAJOR.MINOR, e.g. 1 or 1.2)")
+    })
 }
 
 /// Lua の `@keep` を確かめる。引数は書けない。
@@ -892,6 +1008,130 @@ mod tests {
 
     fn lua(src: &str) -> Result<Vec<ImageSpec>, String> {
         parse(src, Syntax::Lua).map(|h| h.images)
+    }
+
+    #[test]
+    fn reads_moonshade_version() {
+        let v = |major, minor| Version { major, minor };
+        let lua = |src: &str| parse_for(src, Syntax::Lua, "1.2.3").map(|h| h.moonshade);
+        let glsl = |src: &str| parse_glsl_for(src, "1.2.3").map(|h| h.moonshade);
+        let decl = |version, line| Some(VersionDecl { version, line });
+        assert_eq!(lua("function draw() end\n"), Ok(None), "書かなければ None");
+        assert_eq!(glsl("void mainImage() {}\n"), Ok(None));
+        assert_eq!(lua("-- @moonshade 1\n"), Ok(decl(v(1, 0), 1)));
+        assert_eq!(glsl("// title\n// @moonshade 1.2\n"), Ok(decl(v(1, 2), 2)));
+        assert_eq!(
+            lua("-- @keep\n-- @image a a.png\n--  @moonshade 1\n"),
+            Ok(decl(v(1, 0), 3)),
+            "ほかの指定と並べてよい"
+        );
+        assert_eq!(glsl("// @moonshade 0\n"), Ok(decl(v(0, 0), 1)));
+    }
+
+    #[test]
+    fn rejects_malformed_moonshade() {
+        let lua = |src: &str| parse_for(src, Syntax::Lua, "1.2.3").map(|_| ());
+        let glsl = |src: &str| parse_glsl_for(src, "1.2.3").map(|_| ());
+        let invalid = |line: usize, arg: &str| {
+            Err(format!(
+                "{line}: @moonshade: invalid version {arg:?} (write MAJOR or MAJOR.MINOR, e.g. 1 or 1.2)"
+            ))
+        };
+        for arg in [
+            "1.2.3",
+            "one",
+            "1.",
+            ".2",
+            "v1",
+            "-1",
+            "+1",
+            "1.x",
+            "99999999999",
+        ] {
+            assert_eq!(
+                lua(&format!("-- @moonshade {arg}\n")),
+                invalid(1, arg),
+                "{arg}"
+            );
+            assert_eq!(
+                glsl(&format!("// @moonshade {arg}\n")),
+                invalid(1, arg),
+                "{arg}"
+            );
+        }
+        assert_eq!(
+            lua("-- @moonshade\n"),
+            Err("1: @moonshade: expected a version (e.g. @moonshade 1)".into())
+        );
+        assert_eq!(
+            glsl("// @moonshade 1 2\n"),
+            Err("1: @moonshade: unexpected argument \"2\"".into())
+        );
+        assert_eq!(
+            lua("-- @moonshade 1\n-- @moonshade 1\n"),
+            Err("2: @moonshade is specified twice".into()),
+            "同じ版でも 2 回はエラー"
+        );
+        assert_eq!(
+            glsl("// @moonshade 1\n// @moonshade 1.1\n"),
+            Err("2: @moonshade is specified twice".into())
+        );
+        assert_eq!(
+            lua("-- @Moonshade 1\n"),
+            Err("1: unknown directive @Moonshade (use @moonshade)".into())
+        );
+        assert_eq!(
+            glsl("// @moonshadeX 1\n"),
+            Err("1: unknown directive @moonshadeX (use @moonshade)".into())
+        );
+        assert_eq!(
+            lua("function draw() end\n-- @moonshade 1\n"),
+            Err("2: @moonshade must be in the comments at the top of the file".into())
+        );
+    }
+
+    #[test]
+    fn rejects_moonshade_newer_than_package() {
+        let lua = |src: &str, pkg: &str| parse_for(src, Syntax::Lua, pkg).map(|_| ());
+        let glsl = |src: &str, pkg: &str| parse_glsl_for(src, pkg).map(|_| ());
+        for pkg in ["1.0.0", "1.2.0", "1.2.9", "1.10.0", "2.0.0"] {
+            assert_eq!(lua("-- @moonshade 1\n", pkg), Ok(()), "{pkg}");
+            assert_eq!(glsl("// @moonshade 1\n", pkg), Ok(()), "{pkg}");
+        }
+        assert_eq!(glsl("// @moonshade 1.2\n", "1.2.0"), Ok(()));
+        assert_eq!(
+            lua("-- @moonshade 1.3\n", "1.2.9"),
+            Err(
+                "1: @moonshade: this wallpaper needs moonshade 1.3 or later (this is 1.2.9)".into()
+            ),
+            "マイナーバージョンだけが新しくてもエラー"
+        );
+        assert_eq!(
+            glsl("\n// @moonshade 2\n", "1.9.0"),
+            Err(
+                "2: @moonshade: this wallpaper needs moonshade 2.0 or later (this is 1.9.0)".into()
+            )
+        );
+        assert_eq!(
+            lua("-- @moonshade 1\n", "0.3.0"),
+            Err(
+                "1: @moonshade: this wallpaper needs moonshade 1.0 or later (this is 0.3.0)".into()
+            ),
+            "0.x の本体では 1 もエラー（#165 の案 a）"
+        );
+        assert_eq!(
+            lua("function draw() end\n", "0.3.0"),
+            Ok(()),
+            "書かなければ版を比べない"
+        );
+        assert_eq!(
+            parse("-- @moonshade 999\n", Syntax::Lua).map(|_| ()),
+            Err(format!(
+                "1: @moonshade: this wallpaper needs moonshade 999.0 or later (this is {})",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "parse はこの本体の版と比べる"
+        );
     }
 
     #[test]
