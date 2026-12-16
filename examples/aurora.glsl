@@ -1,5 +1,6 @@
 // 山の向こうにオーロラが揺れ、湖に映る壁紙。画像もバッファーも使わない、1 つのファイルの例。
 // 使う uniform は iResolution・iTime・iMouse だけ。ドラッグすると見る向きが左右に変わる。
+// @moonshade 1
 
 float hash(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));

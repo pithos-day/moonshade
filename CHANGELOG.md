@@ -2,6 +2,17 @@
 
 版ごとの変更を記録する。版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に従う。1.0.0 より前は、マイナーバージョンを上げるときに互換性のない変更を含むことがある。互換性を保つ範囲は [docs/compatibility.md](docs/compatibility.md) を参照。
 
+## [1.0.0] - 2026-12-17
+
+1.0.0 からは、[docs/compatibility.md](docs/compatibility.md) の「互換性を保つもの」を互換性なく変えるときだけ、メジャーバージョンを上げる（#164、#166）。
+
+### 追加
+
+- 壁紙の先頭のコメントに `@moonshade 1` のように書いて、壁紙が対応する moonshade の版を示せる。書いた版より本体が古ければエラーになる。書かなければ 1 とみなす。examples の壁紙には `@moonshade 1` を書いた。詳しくは [docs/lua.md](docs/lua.md#対応する版) と [docs/shader.md](docs/shader.md#対応する版)（#165、#167）
+- man ページ（`man/moonshade.1`）と、bash・zsh・fish の補完（`completions/`）。入れ方は [docs/usage.md](docs/usage.md#man-ページとシェルの補完)（#169、#170）
+- GitHub のリリースに、x86_64 の Linux 向けのバイナリと man ページ・補完をまとめた tar.gz と、その sha256 を付ける（#168、#171）
+- 互換性を保つ範囲を [docs/compatibility.md](docs/compatibility.md) に、終了コードの意味を [docs/usage.md](docs/usage.md#終了コード) に書いた（#164、#166）
+
 ## [0.3.0] - 2026-12-04
 
 ### 変更
@@ -46,6 +57,7 @@
 - 出力の小数の倍率（`wp_fractional_scale_v1`）に合わせて描く
 - Lua の壁紙のサンドボックスと、暴走したスクリプトへの制限（読み込み 2 秒・毎フレーム 0.25 秒・1 フレーム 100 万図形、5 秒戻らなければ終了コード 3 で終了）。GLSL の壁紙は 1 フレームの GPU 時間が 0.25 秒を超えたら止める
 
+[1.0.0]: https://github.com/pithos-day/moonshade/releases/tag/v1.0.0
 [0.3.0]: https://github.com/pithos-day/moonshade/releases/tag/v0.3.0
 [0.2.0]: https://github.com/pithos-day/moonshade/releases/tag/v0.2.0
 [0.1.0]: https://github.com/pithos-day/moonshade/releases/tag/v0.1.0

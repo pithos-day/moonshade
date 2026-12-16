@@ -2,6 +2,7 @@
 // 画像が少しずれて映り、色が付く。ドラッグした位置の近くの欠片は透明になる。
 // images/topo.jpg は等高線の画像（numpy で作ったもの）。好きな画像に差し替えてよい。
 // @iChannel0 images/topo.jpg wrap=clamp
+// @moonshade 1
 
 vec2 hash2(vec2 p) {
     p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));

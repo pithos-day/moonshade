@@ -34,3 +34,5 @@ moonshade の版の付け方は [Semantic Versioning](https://semver.org/lang/ja
 - panic で終了したとき（Rust の既定で終了コード 101）と、シグナルで止めたとき。panic はバグとして直す
 - ビルドに使う Rust の版と、依存ライブラリ。最低限の Rust の版（MSRV）は約束しない。ビルドは `rust-toolchain.toml` に書いた版で行う
 - 開発用の環境変数（`MOONSHADE_BENCH_FRAMES` などの `MOONSHADE_` で始まるもの）と、`--features gpu-bench`
+- man ページの文章と、シェルの補完の振る舞い（候補の出し方など）。どちらも、表しているコマンドのオプション自体は「互換性を保つもの」に入る
+- リリースの tar.gz の中のファイルの配置

@@ -6,6 +6,7 @@
 // @bufferB b.glsl
 // @common common.glsl
 // @iChannel0 bufferB filter=linear
+// @moonshade 1
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
     vec2 px = 1.0 / iResolution.xy;

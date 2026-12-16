@@ -1,6 +1,7 @@
 // 夕焼けの雲海の上を、ゆっくり進んでいく壁紙。雲は 3D ノイズ（iChannel0）を重ねた密度を
 // 光線に沿ってたどって描く。ドラッグすると見る向きが変わる。
 // @iChannel0 noise3d-grey filter=linear
+// @moonshade 1
 
 const int STEPS = 40;
 const vec3 SUN = vec3(0.0, 0.12, 1.0);

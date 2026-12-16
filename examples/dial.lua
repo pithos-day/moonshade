@@ -1,6 +1,7 @@
 -- 時・分・秒を重なった輪で表す時計の壁紙。中央に時刻を 7 セグメントの数字で出す。
 -- 時刻は date() で読む。秒の輪は frac（1 秒未満の値）でなめらかに進む。
 -- いちばん外の細い輪は 1 年のうちの今日の位置、下の 7 つの点は曜日（左が日曜）。
+-- @moonshade 1
 
 local sin, cos, pi, floor = math.sin, math.cos, math.pi, math.floor
 local TOP = -pi / 2

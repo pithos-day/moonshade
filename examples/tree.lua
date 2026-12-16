@@ -2,6 +2,7 @@
 -- 枝は座標変換で描く。枝の先へ translate で原点を動かし、rotate で枝分かれの向きに回し、
 -- scale で次の枝を細く短くする。push と pop で枝分かれの前の変換に戻る。
 -- カーソルの位置は inverseTransformPoint で枝の座標に戻して、なびく向きを決める。
+-- @moonshade 1
 
 local DEPTH = 10      -- 枝分かれの回数
 local SPREAD = 0.36   -- 枝分かれの角度（ラジアン）
