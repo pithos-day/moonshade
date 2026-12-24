@@ -38,7 +38,7 @@ use wayland_protocols::wp::viewporter::client::{
 };
 
 use crate::audio;
-use crate::buffers::{self, BufferSet};
+use crate::buffers::{self, BufferSet, scaled_px};
 use crate::cli::{Args, LayerName};
 use crate::cubemap_pass::{self, CubemapPass};
 use crate::directive::{self, Syntax};
@@ -113,11 +113,6 @@ fn output_px(logical: u32, scale120: u32) -> u32 {
     (px as u32).max(1)
 }
 
-/// 出力のピクセル数に `--scale` の倍率を掛けた、描画するバッファーのピクセル数。
-fn buffer_px(output_px: u32, render_scale: f64) -> u32 {
-    ((output_px as f64 * render_scale).round() as u32).max(1)
-}
-
 /// 論理サイズと出力の倍率（120 分の 1 単位）と `--scale` から、出力のピクセルサイズと
 /// 描画するバッファーのピクセルサイズを決める。
 fn surface_sizes(
@@ -130,8 +125,8 @@ fn surface_sizes(
         output_px(logical.1, scale120),
     );
     let buffer = (
-        buffer_px(output.0, render_scale),
-        buffer_px(output.1, render_scale),
+        scaled_px(output.0, render_scale),
+        scaled_px(output.1, render_scale),
     );
     (output, buffer)
 }
@@ -288,9 +283,9 @@ impl Pass {
         if let Some(set) = buffers {
             for (i, r) in self.buffer_refs.iter().enumerate() {
                 if let Some((k, sampler)) = r
-                    && let Some(tex) = set.texture(*k)
+                    && let (Some(tex), Some(size)) = (set.texture(*k), set.size(*k))
                 {
-                    b.set_buffer(i, tex, set.sampler(*sampler), set.size());
+                    b.set_buffer(i, tex, set.sampler(*k, *sampler), size);
                 }
             }
         }
@@ -528,8 +523,10 @@ impl ShaderState {
                 continue;
             };
             let b = pass.bindings(channels, Some(set), self.cubemap.as_ref(), inputs);
+            // `scale=` で縮小したバッファーの中では、画面の代わりにバッファーのピクセルを単位にする（#177）。
+            let size = set.size(i).unwrap_or(resolution);
             set.begin(gl, i);
-            pass.program.draw(gl, &u, &b);
+            pass.program.draw(gl, &u.in_buffer(size), &b);
             set.end(gl, i);
         }
         if let (Some(pass), Some(cube), Some(channels)) = (
@@ -1149,12 +1146,12 @@ impl App {
         self.egl.make_current(es)?;
         let gl = ensure_renderer(&mut self.renderer, &self.egl).gl();
         let float_linear = if files.has_buffers() {
-            let float_linear = buffers::check_support(gl)?;
-            if !float_linear && files.filters_buffers() && !self.float_linear_warned {
+            let float_linear = buffers::check_support(gl, &files.buffer_options())?;
+            if !float_linear && files.filters_rgba32f_buffers() && !self.float_linear_warned {
                 self.float_linear_warned = true;
                 elog!(
                     "moonshade: warning: GL_OES_texture_float_linear is not available; \
-                     buffers are read with filter=nearest"
+                     RGBA32F buffers are read with filter=nearest"
                 );
             }
             float_linear
@@ -1184,12 +1181,11 @@ impl App {
             let images = images?;
             // 読み直したときは、バッファーを 0 から作り直す（iFrame も 0 に戻る）。
             if files.has_buffers() {
-                let declared = files.buffers.each_ref().map(Option::is_some);
                 let size = self.wallpapers[i].buffer_size;
                 made.buffers = Some(BufferSet::new(
                     gl,
                     size,
-                    declared,
+                    files.buffer_options(),
                     files.mipmapped_buffers(),
                     float_linear,
                 )?);
@@ -2037,17 +2033,17 @@ impl KeyboardHandler for App {
 
 #[cfg(test)]
 mod tests {
-    use super::{buffer_px, output_px, surface_sizes};
+    use super::{output_px, scaled_px, surface_sizes};
 
     #[test]
     fn scales_buffer_size() {
-        assert_eq!(buffer_px(3840, 1.0), 3840);
-        assert_eq!(buffer_px(3840, 0.5), 1920);
-        assert_eq!(buffer_px(3840, 0.25), 960);
-        assert_eq!(buffer_px(2160, 2.0), 4320);
+        assert_eq!(scaled_px(3840, 1.0), 3840);
+        assert_eq!(scaled_px(3840, 0.5), 1920);
+        assert_eq!(scaled_px(3840, 0.25), 960);
+        assert_eq!(scaled_px(2160, 2.0), 4320);
         // 割り切れないときは四捨五入する。
-        assert_eq!(buffer_px(1366, 0.25), 342);
-        assert_eq!(buffer_px(1, 0.25), 1);
+        assert_eq!(scaled_px(1366, 0.25), 342);
+        assert_eq!(scaled_px(1, 0.25), 1);
     }
 
     #[test]
@@ -2166,10 +2162,10 @@ void mainImage(out vec4 c, in vec2 p) {
         let source = Source::open(&dir.join("main.glsl")).unwrap();
         let files = ShaderFiles::read(&source, source.entry(), &mut vec![]).unwrap();
         cubemap_pass::check_support(gl).unwrap();
-        let float_linear = buffers::check_support(gl).unwrap();
+        let float_linear = buffers::check_support(gl, &files.buffer_options()).unwrap();
         let passes = Passes::compile(gl, &files).unwrap();
         let images = Rc::new(ShaderImages::load(gl, &source, &files).unwrap());
-        let declared = files.buffers.each_ref().map(Option::is_some);
+        let declared = files.buffer_options();
         let buffers = BufferSet::new(
             gl,
             frames[0],
@@ -2365,11 +2361,11 @@ void mainImage(out vec4 c, in vec2 p) {
         let source = Source::open(&dir.join("main.glsl")).unwrap();
         let files = ShaderFiles::read(&source, source.entry(), &mut vec![]).unwrap();
         assert!(files.uses_audio());
-        let float_linear = buffers::check_support(gl).unwrap();
+        let float_linear = buffers::check_support(gl, &files.buffer_options()).unwrap();
         let passes = Passes::compile(gl, &files).unwrap();
         let images = Rc::new(ShaderImages::load(gl, &source, &files).unwrap());
         let size = (8, 1);
-        let declared = files.buffers.each_ref().map(Option::is_some);
+        let declared = files.buffer_options();
         let buffers =
             BufferSet::new(gl, size, declared, files.mipmapped_buffers(), float_linear).unwrap();
         let tex = texture::audio(gl).unwrap();
@@ -2525,7 +2521,7 @@ mod lua_layer_tests {
             }
             let source = Source::open(&dir.join("main.glsl")).unwrap();
             let files = ShaderFiles::read(&source, source.entry(), &mut vec![]).unwrap();
-            let float_linear = buffers::check_support(&gl).unwrap();
+            let float_linear = buffers::check_support(&gl, &files.buffer_options()).unwrap();
             let lua = files.lua.as_ref().unwrap();
             let images = Images::load(&source, &lua.header.images, &lua.path).unwrap();
             let script = Script::with_images(
@@ -2544,7 +2540,7 @@ mod lua_layer_tests {
                 passes: Passes::compile(&gl, &files).unwrap(),
                 images: Rc::new(ShaderImages::load(&gl, &source, &files).unwrap()),
                 buffers: files.has_buffers().then(|| {
-                    let declared = files.buffers.each_ref().map(Option::is_some);
+                    let declared = files.buffer_options();
                     let mipmap = files.mipmapped_buffers();
                     BufferSet::new(&gl, SIZE, declared, mipmap, float_linear).unwrap()
                 }),
@@ -2829,5 +2825,142 @@ void mainCubemap(out vec4 c, in vec2 p, in vec3 o, in vec3 d) { c = texture(iCha
         wall.draw(&[SIZE], SIZE).unwrap();
         let e = wall.draw(&[SIZE], SIZE).unwrap_err();
         assert!(e.contains("petals.lua:4: boom"), "{e}");
+    }
+}
+
+/// バッファーの宣言の `format=`・`scale=`（#177）を、アプリと同じ経路で描いて確かめる。
+#[cfg(test)]
+mod buffer_options_tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (30, 20);
+
+    /// `buffer` を `@bufferA a.glsl {options}` で宣言し、`frames` の大きさで 1 フレームずつ描いた Image の結果
+    /// （左下が原点の RGBA）を返す。GPU を使えなければ None。マウスは (15, 10) を押している。
+    fn draw(
+        name: &str,
+        options: &str,
+        buffer: &str,
+        frames: &[(u32, u32)],
+    ) -> Option<Vec<[u8; 4]>> {
+        let Some((egl, gl)) = crate::gpu_test::context() else {
+            eprintln!("skipped: no surfaceless EGL display");
+            return None;
+        };
+        let gl = &gl;
+        let mut renderer = crate::gpu_test::renderer(&egl);
+        let dir = std::env::temp_dir().join(format!("moonshade-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 下の 1 行には iChannelResolution を書く。
+        let image = format!(
+            "// @bufferA a.glsl {options}
+// @iChannel0 bufferA filter=nearest
+void mainImage(out vec4 c, in vec2 p) {{
+    c = p.y < 1.0 ? vec4(iChannelResolution[0] / 255.0, 1.0) : texture(iChannel0, p / iResolution.xy);
+}}
+"
+        );
+        std::fs::write(dir.join("main.glsl"), image).unwrap();
+        std::fs::write(dir.join("a.glsl"), buffer).unwrap();
+        let source = Source::open(&dir.join("main.glsl")).unwrap();
+        let files = ShaderFiles::read(&source, source.entry(), &mut vec![]).unwrap();
+        let options = files.buffer_options();
+        let linear = buffers::check_support(gl, &options).unwrap();
+        let mipmap = files.mipmapped_buffers();
+        let mut state = ShaderState {
+            passes: Passes::compile(gl, &files).unwrap(),
+            images: Rc::new(ShaderImages::load(gl, &source, &files).unwrap()),
+            buffers: Some(BufferSet::new(gl, frames[0], options, mipmap, linear).unwrap()),
+            cubemap: None,
+            image_target: None,
+            timer: None,
+            keyboard: None,
+            audio: None,
+            lua: None,
+            started: Instant::now(),
+            frame: 0,
+            frame_rate: shader::FrameRate::new(60.0),
+        };
+        let size = *frames.last().unwrap();
+        let out = crate::gpu_test::render(gl, size, || {
+            state.image_target =
+                unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
+            for s in frames {
+                let frame = ShaderFrame {
+                    mouse: [15.0, 10.0, 15.0, -10.0],
+                    ..test_frame(*s)
+                };
+                state
+                    .draw(&mut renderer, &frame, &mut OutputStats::default())
+                    .unwrap();
+            }
+        });
+        assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+        state.delete(gl);
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(out.as_chunks::<4>().0.to_vec())
+    }
+
+    fn at(img: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
+        img[(y * SIZE.0 + x) as usize]
+    }
+
+    /// 縮小したバッファーの中の `iResolution`・`iMouse` はそのバッファーのピクセルになり、
+    /// `fragCoord / iResolution.xy` で書いた絵は同じ位置に描かれる。
+    #[test]
+    fn scaled_buffer_uses_its_own_pixels() {
+        let values = "void mainImage(out vec4 c, in vec2 p) { \
+                      c = vec4(iResolution.y, iMouse.x, -iMouse.w, 255.0) / 255.0; }";
+        let place = "void mainImage(out vec4 c, in vec2 p) { \
+                     vec2 uv = p / iResolution.xy; c = vec4(step(0.5, uv), 0.0, 1.0); }";
+        for (options, size, mouse) in [("", [30, 20], [15, 10]), ("scale=0.5", [15, 10], [8, 5])] {
+            let Some(img) = draw("bufscale", options, values, &[SIZE]) else {
+                return;
+            };
+            assert_eq!(at(&img, 9, 0), [size[0], size[1], 1, 255], "{options:?}");
+            // マウスの x は 15 * 0.5 = 7.5 で、8 ビットに丸めると 7 か 8。
+            let [h, x, y, _] = at(&img, 9, 9);
+            assert_eq!([h, y], [size[1], mouse[1]], "{options:?}");
+            assert!(x.abs_diff(mouse[0]) <= 1, "{options:?}: {x}");
+            let img = draw("bufplace", options, place, &[SIZE]).unwrap();
+            assert_eq!(at(&img, 5, 4), [0, 0, 0, 255], "{options:?}");
+            assert_eq!(at(&img, 25, 4), [255, 0, 0, 255], "{options:?}");
+            assert_eq!(at(&img, 5, 16), [0, 255, 0, 255], "{options:?}");
+        }
+    }
+
+    /// 端数は `--scale` と同じく四捨五入する。画面の大きさが変わると、倍率を掛け直し、前の中身を写す。
+    #[test]
+    fn scaled_buffer_follows_the_screen_size() {
+        // フレームごとに、前のフレームの値に 1 を足す。
+        let count = "// @iChannel0 bufferA
+void mainImage(out vec4 c, in vec2 p) { c = texelFetch(iChannel0, ivec2(p), 0) + vec4(1.0 / 255.0); }";
+        let frames = [(10, 10), (10, 10), SIZE];
+        let Some(img) = draw("bufresize", "scale=0.25", count, &frames) else {
+            return;
+        };
+        // 30 * 0.25 = 7.5 → 8、20 * 0.25 = 5。
+        assert_eq!(at(&img, 9, 0), [8, 5, 1, 255]);
+        // 重なる範囲（10 * 0.25 = 2.5 → 3 画素四方）は前の値に足され、ほかは 0 から始まる。
+        assert_eq!(at(&img, 1, 2), [3, 3, 3, 255]);
+        assert_eq!(at(&img, 28, 18), [1, 1, 1, 255]);
+    }
+
+    /// RGBA16F の仮数は 10 ビットなので 2049 は表せない。負の値と 1 を超える値は残る。
+    #[test]
+    fn format_changes_only_the_precision() {
+        // 1 フレーム目に書いた値を、2 フレーム目に自分で読む。
+        let read = "// @iChannel0 bufferA
+void mainImage(out vec4 c, in vec2 p) {
+    vec4 v = texelFetch(iChannel0, ivec2(0), 0);
+    c = iFrame == 0 ? vec4(2049.0, -3.0, 5.0, 1.0) : vec4(v.x - 2048.0, -v.y, v.z, 255.0) / 255.0;
+}";
+        for (options, odd) in [("", 1), ("format=rgba16f", 0)] {
+            let Some(img) = draw("bufformat", options, read, &[SIZE; 2]) else {
+                return;
+            };
+            assert_eq!(at(&img, 9, 9), [odd, 3, 5, 255], "{options:?}");
+        }
     }
 }

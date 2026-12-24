@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::directive::{
-    self, BUFFER_NAMES, BufferRef, CUBEMAP_NAME, CubemapRef, FileDecl, GlslHeader, ImageSpec, LUA,
-    LuaHeader, NoiseRef, Sampler, Syntax,
+    self, BUFFER_NAMES, BufferFormat, BufferOptions, BufferRef, CUBEMAP_NAME, CubemapRef, FileDecl,
+    GlslHeader, ImageSpec, LUA, LuaHeader, NoiseRef, Sampler, Syntax,
 };
 use crate::source::Source;
 
@@ -244,6 +244,15 @@ impl ShaderFiles {
         self.passes().any(|p| !p.header.audio_refs.is_empty())
     }
 
+    /// 宣言されたバッファーのオプション（#177）。宣言していないバッファーは None。
+    pub fn buffer_options(&self) -> [Option<BufferOptions>; 4] {
+        std::array::from_fn(|i| {
+            self.buffers[i]
+                .is_some()
+                .then_some(self.image.header.buffer_options[i])
+        })
+    }
+
     pub fn has_buffers(&self) -> bool {
         self.buffers.iter().any(Option::is_some)
     }
@@ -281,13 +290,15 @@ impl ShaderFiles {
         })
     }
 
-    /// どれかのパスがバッファーを linear か mipmap で読むか。
-    pub fn filters_buffers(&self) -> bool {
+    /// どれかのパスが RGBA32F のバッファーを linear か mipmap で読むか
+    /// （RGBA16F は、拡張機能がなくても線形フィルターで読める）。
+    pub fn filters_rgba32f_buffers(&self) -> bool {
+        let options = &self.image.header.buffer_options;
         self.passes().any(|p| {
-            p.header
-                .buffer_refs
-                .iter()
-                .any(|r| r.sampler.filter != directive::Filter::Nearest)
+            p.header.buffer_refs.iter().any(|r| {
+                r.sampler.filter != directive::Filter::Nearest
+                    && options[r.buffer].format == BufferFormat::Rgba32f
+            })
         })
     }
 
@@ -436,7 +447,7 @@ mod tests {
         assert!(f.buffers[0].is_some() && f.buffers[1].is_none() && f.buffers[2].is_some());
         assert_eq!(f.common.as_ref().unwrap().1, "float k() { return 1.0; }\n");
         assert_eq!(f.mipmapped_buffers(), [true, false, false, false]);
-        assert!(f.filters_buffers());
+        assert!(f.filters_rgba32f_buffers());
         let refs = f.image.buffer_refs();
         assert_eq!(refs[0].unwrap().buffer, 2);
         assert!(refs[1].is_none());
@@ -458,8 +469,31 @@ mod tests {
         let image = d.write("main.glsl", MAIN);
         let f = read(&image, &mut vec![]).unwrap();
         assert!(!f.has_buffers());
-        assert!(!f.filters_buffers());
+        assert!(!f.filters_rgba32f_buffers());
         assert!(f.common.is_none());
+    }
+
+    #[test]
+    fn buffer_options_belong_to_the_declared_buffers() {
+        let d = Dir::new("options");
+        d.write("a.glsl", MAIN);
+        let image = d.write(
+            "main.glsl",
+            &format!("// @bufferB a.glsl format=rgba16f scale=0.5\n// @iChannel0 bufferB\n{MAIN}"),
+        );
+        let f = read(&image, &mut vec![]).unwrap();
+        let half = BufferOptions {
+            format: BufferFormat::Rgba16f,
+            scale: 0.5,
+        };
+        assert_eq!(f.buffer_options(), [None, Some(half), None, None]);
+        // RGBA16F はいつも線形フィルターで読めるので、警告の対象にしない。
+        assert!(!f.filters_rgba32f_buffers());
+        let image = d.write(
+            "main.glsl",
+            &format!("// @bufferB a.glsl scale=0.5\n// @iChannel0 bufferB\n{MAIN}"),
+        );
+        assert!(read(&image, &mut vec![]).unwrap().filters_rgba32f_buffers());
     }
 
     #[test]

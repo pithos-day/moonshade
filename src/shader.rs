@@ -198,6 +198,23 @@ pub struct Uniforms {
     pub frame_rate: f32,
 }
 
+impl Uniforms {
+    /// ピクセルサイズが `size` のバッファーを描くときの値。`iResolution` と `iMouse` を、そのバッファーの
+    /// ピクセルに直す（`scale=` で縮小したバッファー、#177）。
+    pub fn in_buffer(&self, size: (u32, u32)) -> Self {
+        let mouse = if size == self.resolution {
+            self.mouse
+        } else {
+            mouse_to_buffer_px(size, self.resolution, self.mouse)
+        };
+        Self {
+            resolution: size,
+            mouse,
+            ..*self
+        }
+    }
+}
+
 /// `iFrameRate` を更新する間隔。Shadertoy と同じ（#87）。
 const FRAME_RATE_WINDOW: Duration = Duration::from_millis(500);
 

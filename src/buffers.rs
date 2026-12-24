@@ -1,26 +1,60 @@
 //! シェーダーの壁紙のバッファー（Buffer A〜D、#57）の GPU 側。
 //!
-//! - 形式は RGBA32F（Shadertoy の 2D のバッファーと同じ）。描き込むには `GL_EXT_color_buffer_float` が要る
+//! - 形式は RGBA32F（Shadertoy の 2D のバッファーと同じ）。描き込むには `GL_EXT_color_buffer_float` が要る。
+//!   宣言に `format=rgba16f` と書いたバッファーは RGBA16F にする（#177）
 //! - バッファーごとにテクスチャーを 2 枚持ち、前のフレームの結果を読みながら、もう 1 枚へ描く
-//! - 出力ごとに持つ（サイズは描画するバッファーのピクセル）。サイズが変わったら、重なる範囲を左下から写す
+//! - 出力ごとに持つ。サイズは、描画するバッファーのピクセルに宣言の `scale=` を掛けたもの（既定は 1、#177）。
+//!   サイズが変わったら、重なる範囲を左下から写す
 //! - バッファーを読むときの filter・wrap はチャンネルごとに違うので、sampler オブジェクトで決める。
-//!   `GL_OES_texture_float_linear` がなければ、linear・mipmap を nearest にする（Shadertoy と同じ）
+//!   RGBA32F は、`GL_OES_texture_float_linear` がなければ、linear・mipmap を nearest にする（Shadertoy と同じ）
 
 use glow::HasContext;
 
-use crate::directive::{BUFFER_NAMES, Filter, Sampler, Wrap};
+use crate::directive::{BUFFER_NAMES, BufferFormat, BufferOptions, Filter, Sampler, Wrap};
+use crate::kept_frame::half_float_renderable;
 
-/// バッファーを使えるか確かめる。使えれば、線形フィルターで読めるか（`GL_OES_texture_float_linear`）を返す。
-pub fn check_support(gl: &glow::Context) -> Result<bool, String> {
+/// 宣言されたバッファーの形式に描けるか確かめる。描ければ、RGBA32F を線形フィルターで読めるか
+/// （`GL_OES_texture_float_linear`）を返す。
+pub fn check_support(
+    gl: &glow::Context,
+    options: &[Option<BufferOptions>; 4],
+) -> Result<bool, String> {
     let ext = gl.supported_extensions();
-    if !ext.contains("GL_EXT_color_buffer_float") {
+    check_extensions(|e| ext.contains(e), options)
+}
+
+fn check_extensions(
+    has: impl Fn(&str) -> bool,
+    options: &[Option<BufferOptions>; 4],
+) -> Result<bool, String> {
+    let uses = |f| options.iter().flatten().any(|o| o.format == f);
+    if uses(BufferFormat::Rgba32f) && !has("GL_EXT_color_buffer_float") {
         return Err(
             "buffers (@bufferA to @bufferD) need GL_EXT_color_buffer_float \
-                    to render to RGBA32F textures, which is not available"
+             to render to RGBA32F textures, which is not available"
                 .into(),
         );
     }
-    Ok(ext.contains("GL_OES_texture_float_linear"))
+    if uses(BufferFormat::Rgba16f) && !half_float_renderable(&has) {
+        return Err(
+            "buffers with format=rgba16f need GL_EXT_color_buffer_float or \
+             GL_EXT_color_buffer_half_float, neither of which is available"
+                .into(),
+        );
+    }
+    Ok(has("GL_OES_texture_float_linear"))
+}
+
+/// ピクセル数に倍率を掛けて丸める（`--scale` と、バッファーの `scale=`）。
+pub fn scaled_px(px: u32, scale: f64) -> u32 {
+    ((px as f64 * scale).round() as u32).max(1)
+}
+
+fn internal_format(f: BufferFormat) -> (u32, &'static str) {
+    match f {
+        BufferFormat::Rgba32f => (glow::RGBA32F, "RGBA32F"),
+        BufferFormat::Rgba16f => (glow::RGBA16F, "RGBA16F"),
+    }
 }
 
 /// 1 つのバッファー。
@@ -31,13 +65,19 @@ struct Buffer {
     current: usize,
     /// ミップマップを作るか（どれかのパスが mipmap で読み、線形フィルターで読める）。
     mipmap: bool,
+    options: BufferOptions,
+    size: (u32, u32),
 }
 
 /// 1 つの出力のバッファーのすべて。
 pub struct BufferSet {
-    size: (u32, u32),
+    /// 描画するバッファー（画面）のピクセルサイズ。`scale=` を掛ける前のもの。
+    screen: (u32, u32),
     bufs: [Option<Buffer>; 4],
+    /// RGBA32F のバッファーを読む sampler。
     samplers: Samplers,
+    /// RGBA16F のバッファーを読む sampler。いつも線形フィルターを使える。
+    half_samplers: Samplers,
 }
 
 /// ミップマップのすべての段の数。
@@ -56,8 +96,19 @@ fn drain_errors(gl: &glow::Context) {
 }
 
 impl Buffer {
-    /// 0 で塗った 2 枚のテクスチャーを作る。
-    fn new(gl: &glow::Context, name: &str, size: (u32, u32), mipmap: bool) -> Result<Self, String> {
+    /// 0 で塗った 2 枚のテクスチャーを作る。`screen` は `scale=` を掛ける前のサイズ。
+    fn new(
+        gl: &glow::Context,
+        name: &str,
+        screen: (u32, u32),
+        options: BufferOptions,
+        mipmap: bool,
+    ) -> Result<Self, String> {
+        let size = (
+            scaled_px(screen.0, options.scale),
+            scaled_px(screen.1, options.scale),
+        );
+        let (internal, format) = internal_format(options.format);
         let levels = if mipmap { mip_levels(size) } else { 1 };
         let mut tex = Vec::with_capacity(2);
         let mut fbo = Vec::with_capacity(2);
@@ -69,7 +120,7 @@ impl Buffer {
                 gl.tex_storage_2d(
                     glow::TEXTURE_2D,
                     levels,
-                    glow::RGBA32F,
+                    internal,
                     size.0 as i32,
                     size.1 as i32,
                 );
@@ -97,7 +148,7 @@ impl Buffer {
                 let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
                 if status != glow::FRAMEBUFFER_COMPLETE {
                     return Err(format!(
-                        "cannot create {name} ({}x{} RGBA32F): framebuffer is incomplete (0x{status:X})",
+                        "cannot create {name} ({}x{} {format}): framebuffer is incomplete (0x{status:X})",
                         size.0, size.1
                     ));
                 }
@@ -113,7 +164,7 @@ impl Buffer {
             match gl.get_error() {
                 glow::NO_ERROR => Ok(()),
                 e => Err(format!(
-                    "cannot create {name} ({}x{} RGBA32F, GL error 0x{e:X})",
+                    "cannot create {name} ({}x{} {format}, GL error 0x{e:X})",
                     size.0, size.1
                 )),
             }
@@ -128,6 +179,8 @@ impl Buffer {
                 fbo: [fbo[0], fbo[1]],
                 current: 0,
                 mipmap,
+                options,
+                size,
             }),
             Err(e) => {
                 unsafe {
@@ -219,27 +272,27 @@ impl Samplers {
 }
 
 impl BufferSet {
-    /// `declared` のバッファーを作る。`mipmap` はどれかのパスが mipmap で読むバッファー。
+    /// `options` が Some のバッファーを作る。`screen` は描画するバッファー（画面）のピクセルサイズ、
+    /// `mipmap` はどれかのパスが mipmap で読むバッファー。
     /// `float_linear` は `check_support` の結果。
     pub fn new(
         gl: &glow::Context,
-        size: (u32, u32),
-        declared: [bool; 4],
+        screen: (u32, u32),
+        options: [Option<BufferOptions>; 4],
         mipmap: [bool; 4],
         float_linear: bool,
     ) -> Result<Self, String> {
         drain_errors(gl);
-        let samplers = Samplers::new(gl, float_linear)?;
         let mut set = Self {
-            size,
+            screen,
             bufs: Default::default(),
-            samplers,
+            samplers: Samplers::new(gl, float_linear)?,
+            half_samplers: Samplers::new(gl, true)?,
         };
         for i in 0..4 {
-            if !declared[i] {
-                continue;
-            }
-            match Buffer::new(gl, BUFFER_NAMES[i], size, mipmap[i] && float_linear) {
+            let Some(o) = options[i] else { continue };
+            let linear = float_linear || o.format == BufferFormat::Rgba16f;
+            match Buffer::new(gl, BUFFER_NAMES[i], screen, o, mipmap[i] && linear) {
                 Ok(b) => set.bufs[i] = Some(b),
                 Err(e) => {
                     set.delete(gl);
@@ -250,21 +303,22 @@ impl BufferSet {
         Ok(set)
     }
 
-    pub fn size(&self) -> (u32, u32) {
-        self.size
+    /// バッファー `i` のピクセルサイズ（`scale=` を掛けたもの）。
+    pub fn size(&self, i: usize) -> Option<(u32, u32)> {
+        self.bufs[i].as_ref().map(|b| b.size)
     }
 
-    /// サイズを変える。重なる範囲（左下から）の中身を写し、ほかは 0 にする（Shadertoy と同じ）。
+    /// 描画するバッファー（画面）のサイズを変える。重なる範囲（左下から）の中身を写し、ほかは 0 にする（Shadertoy と同じ）。
     /// 作れなければ、今のバッファーを残してエラーを返す。
-    pub fn resize(&mut self, gl: &glow::Context, size: (u32, u32)) -> Result<(), String> {
-        if size == self.size {
+    pub fn resize(&mut self, gl: &glow::Context, screen: (u32, u32)) -> Result<(), String> {
+        if screen == self.screen {
             return Ok(());
         }
         drain_errors(gl);
         let mut new: [Option<Buffer>; 4] = Default::default();
         for i in 0..4 {
             let Some(old) = &self.bufs[i] else { continue };
-            match Buffer::new(gl, BUFFER_NAMES[i], size, old.mipmap) {
+            match Buffer::new(gl, BUFFER_NAMES[i], screen, old.options, old.mipmap) {
                 Ok(b) => new[i] = Some(b),
                 Err(e) => {
                     for b in new.into_iter().flatten() {
@@ -274,15 +328,12 @@ impl BufferSet {
                 }
             }
         }
-        let (w, h) = (
-            size.0.min(self.size.0) as i32,
-            size.1.min(self.size.1) as i32,
-        );
         for (old, new) in self.bufs.iter_mut().zip(new) {
             let (Some(o), Some(mut n)) = (old.take(), new) else {
                 continue;
             };
             n.current = o.current;
+            let (w, h) = (n.size.0.min(o.size.0) as i32, n.size.1.min(o.size.1) as i32);
             for t in 0..2 {
                 unsafe {
                     gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(o.fbo[t]));
@@ -306,7 +357,7 @@ impl BufferSet {
             *old = Some(n);
         }
         unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, None) };
-        self.size = size;
+        self.screen = screen;
         Ok(())
     }
 
@@ -315,8 +366,16 @@ impl BufferSet {
         self.bufs[i].as_ref().map(|b| b.tex[b.current])
     }
 
-    pub fn sampler(&self, s: Sampler) -> glow::Sampler {
-        self.samplers.get(s)
+    /// バッファー `i` を読む sampler。
+    pub fn sampler(&self, i: usize, s: Sampler) -> glow::Sampler {
+        let half = self.bufs[i]
+            .as_ref()
+            .is_some_and(|b| b.options.format == BufferFormat::Rgba16f);
+        if half {
+            self.half_samplers.get(s)
+        } else {
+            self.samplers.get(s)
+        }
     }
 
     /// バッファー `i` の、読まない方へ描き始める。
@@ -340,6 +399,7 @@ impl BufferSet {
             b.delete(gl);
         }
         self.samplers.delete(gl);
+        self.half_samplers.delete(gl);
     }
 }
 
@@ -354,6 +414,25 @@ mod tests {
         assert_eq!(mip_levels((1920, 1080)), 11);
         assert_eq!(mip_levels((3840, 2160)), 12);
         assert_eq!(mip_levels((4096, 16)), 13);
+    }
+
+    #[test]
+    fn extensions_are_checked_for_the_formats_in_use() {
+        let of = |format| Some(BufferOptions { format, scale: 1.0 });
+        let full = of(BufferFormat::Rgba32f);
+        let half = of(BufferFormat::Rgba16f);
+        let check = |exts: &[&str], options| check_extensions(|e| exts.contains(&e), &options);
+        let float = "GL_EXT_color_buffer_float";
+        let half_float = "GL_EXT_color_buffer_half_float";
+        let linear = "GL_OES_texture_float_linear";
+        assert_eq!(check(&[float], [full, half, None, None]), Ok(false));
+        assert_eq!(check(&[float, linear], [full, None, None, None]), Ok(true));
+        // RGBA16F だけなら、half_float の拡張機能だけでも描ける。
+        assert_eq!(check(&[half_float], [half, None, None, None]), Ok(false));
+        let e = check(&[half_float], [half, full, None, None]).unwrap_err();
+        assert!(e.contains("RGBA32F"), "{e}");
+        let e = check(&[linear], [None, half, None, None]).unwrap_err();
+        assert!(e.contains("format=rgba16f"), "{e}");
     }
 
     #[test]
