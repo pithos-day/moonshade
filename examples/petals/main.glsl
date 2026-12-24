@@ -1,9 +1,10 @@
 // 月夜に花びらが舞う壁紙。花びらは Lua（petals.lua）で動かして描き、空と光のにじみは GLSL で描く。
-// Lua の絵を Buffer A・B で横と縦にぼかし、花びらのまわりのにじみにする。
+// Lua の絵を Buffer A・B で横と縦にぼかし、花びらのまわりのにじみにする。ぼかした絵は粗くてよいので、
+// 縦横半分の RGBA16F にして軽くする。
 // @moonshade 1
 // @lua petals.lua
-// @bufferA blur_x.glsl
-// @bufferB blur_y.glsl
+// @bufferA blur_x.glsl format=rgba16f scale=0.5
+// @bufferB blur_y.glsl format=rgba16f scale=0.5
 // @iChannel0 lua
 // @iChannel1 bufferB
 

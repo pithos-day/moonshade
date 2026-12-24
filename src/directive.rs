@@ -4,6 +4,7 @@
 //! // @iChannel0 photo.jpg
 //! // @iChannel1 "my noise.png" filter=nearest wrap=clamp vflip=false
 //! // @bufferA a.glsl
+//! // @bufferB blur.glsl format=rgba16f scale=0.5
 //! // @common common.glsl
 //! // @iChannel2 bufferA filter=nearest
 //! // @iChannel3 noise3d-rgba
@@ -105,6 +106,35 @@ impl ImageSpec {
 
 /// バッファーの名前（`bufferA`〜`bufferD`）。添字は 0〜3。
 pub const BUFFER_NAMES: [&str; 4] = ["bufferA", "bufferB", "bufferC", "bufferD"];
+
+/// バッファーのテクスチャーの形式（`@bufferA a.glsl format=rgba16f`、#177）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BufferFormat {
+    /// Shadertoy のバッファーと同じ。
+    #[default]
+    Rgba32f,
+    Rgba16f,
+}
+
+/// `scale=` に書ける範囲（#177）。
+pub const BUFFER_SCALE: std::ops::RangeInclusive<f64> = 0.125..=1.0;
+
+/// バッファーの宣言（`@bufferA`〜`@bufferD`）に書けるオプション（#177）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BufferOptions {
+    pub format: BufferFormat,
+    /// 描画するバッファー（画面）のピクセルサイズに対する、縦横の倍率。
+    pub scale: f64,
+}
+
+impl Default for BufferOptions {
+    fn default() -> Self {
+        Self {
+            format: BufferFormat::default(),
+            scale: 1.0,
+        }
+    }
+}
 
 /// `@iChannelN bufferA` のように、チャンネルにバッファーを渡す指定。
 #[derive(Clone, Debug, PartialEq)]
@@ -267,6 +297,8 @@ pub struct GlslHeader {
     pub lua_refs: Vec<LuaRef>,
     /// `@bufferA`〜`@bufferD`。添字はバッファーの添字。
     pub buffers: [Option<FileDecl>; 4],
+    /// `@bufferA`〜`@bufferD` のオプション（#177）。宣言していないバッファーでは既定値。
+    pub buffer_options: [BufferOptions; 4],
     pub common: Option<FileDecl>,
     /// `@cubemapA`（#72）。
     pub cubemap: Option<FileDecl>,
@@ -334,7 +366,7 @@ enum Item {
     NoiseRef(NoiseRef),
     CubemapRef(CubemapRef),
     LuaRef(LuaRef),
-    Buffer(usize, FileDecl),
+    Buffer(usize, FileDecl, BufferOptions),
     Common(FileDecl),
     Cubemap(FileDecl),
     /// シェーダーの `@lua`（#174）。
@@ -405,7 +437,7 @@ fn parse_for(src: &str, syntax: Syntax, package: &str) -> Result<LuaHeader, Stri
             Item::LuaRef(LuaRef { line, .. }) | Item::Lua(FileDecl { line, .. }) => {
                 return Err(format!("{line}: @lua can only be used in shaders"));
             }
-            Item::Buffer(_, d) | Item::Common(d) => {
+            Item::Buffer(_, d, _) | Item::Common(d) => {
                 return Err(format!("{}: buffers can only be used in shaders", d.line));
             }
         }
@@ -439,7 +471,7 @@ fn parse_glsl_for(src: &str, package: &str) -> Result<GlslHeader, String> {
             Item::NoiseRef(r) => h.noise_refs.push(r),
             Item::CubemapRef(r) => h.cubemap_refs.push(r),
             Item::LuaRef(r) => h.lua_refs.push(r),
-            Item::Buffer(i, d) => {
+            Item::Buffer(i, d, options) => {
                 if h.buffers[i].is_some() {
                     return Err(format!(
                         "{}: @{} is specified twice",
@@ -447,6 +479,7 @@ fn parse_glsl_for(src: &str, package: &str) -> Result<GlslHeader, String> {
                     ));
                 }
                 h.buffers[i] = Some(d);
+                h.buffer_options[i] = options;
             }
             Item::Common(d) => {
                 if h.common.is_some() {
@@ -683,16 +716,57 @@ fn file_decl(name: &str, args: Vec<String>, line: usize) -> Result<Item, String>
     let path = args
         .next()
         .ok_or_else(|| err(format!("@{name}: expected a path")))?;
+    let decl = FileDecl { path, line };
+    if let DeclTarget::Buffer(i) = target {
+        let options = buffer_options(args).map_err(|e| err(format!("@{name}: {e}")))?;
+        return Ok(Item::Buffer(i, decl, options));
+    }
     if let Some(extra) = args.next() {
         return Err(err(format!("@{name}: unexpected argument {extra:?}")));
     }
-    let decl = FileDecl { path, line };
     Ok(match target {
-        DeclTarget::Buffer(i) => Item::Buffer(i, decl),
+        DeclTarget::Buffer(_) => unreachable!("handled above"),
         DeclTarget::Common => Item::Common(decl),
         DeclTarget::Cubemap => Item::Cubemap(decl),
         DeclTarget::Lua => Item::Lua(decl),
     })
+}
+
+/// バッファーの宣言の、パスの後ろの `key=value` を読む（#177）。
+fn buffer_options(args: impl Iterator<Item = String>) -> Result<BufferOptions, String> {
+    let mut options = BufferOptions::default();
+    for opt in args {
+        let (key, value) = split_option(&opt)?;
+        match key {
+            "format" => {
+                options.format = match value {
+                    "rgba32f" => BufferFormat::Rgba32f,
+                    "rgba16f" => BufferFormat::Rgba16f,
+                    _ => {
+                        return Err(format!(
+                            "{} (use rgba32f or rgba16f)",
+                            unknown_value(key, value)
+                        ));
+                    }
+                }
+            }
+            "scale" => {
+                options.scale = value
+                    .parse()
+                    .ok()
+                    .filter(|v| BUFFER_SCALE.contains(v))
+                    .ok_or_else(|| {
+                        format!(
+                            "scale must be a number from {} to {}, got {value:?}",
+                            BUFFER_SCALE.start(),
+                            BUFFER_SCALE.end()
+                        )
+                    })?;
+            }
+            _ => return Err(format!("unknown option {key:?}")),
+        }
+    }
+    Ok(options)
 }
 
 /// 行コメント 1 行を読む。指定でなければ None。
@@ -1476,7 +1550,7 @@ mod tests {
             ("// @common", "@common: expected a path"),
             (
                 "// @bufferA a.glsl filter=linear",
-                "@bufferA: unexpected argument",
+                "@bufferA: unknown option \"filter\"",
             ),
             (
                 "// @bufferA a.glsl\n// @bufferA b.glsl",
@@ -2054,6 +2128,61 @@ mod tests {
         assert_eq!(h.noise_refs[0].channel, 2);
         assert_eq!(h.cubemap_refs[0].channel, 1);
         assert_eq!(h.keyboard_refs[0].channel, 0);
+    }
+
+    #[test]
+    fn reads_buffer_options() {
+        let h = parse_glsl(
+            "// @bufferA a.glsl\n// @bufferB b.glsl format=rgba16f\n\
+             // @bufferC c.glsl scale=0.125\n// @bufferD d.glsl scale=1 format=rgba32f\n",
+        )
+        .unwrap();
+        let o = |format, scale| BufferOptions { format, scale };
+        assert_eq!(
+            h.buffer_options,
+            [
+                BufferOptions::default(),
+                o(BufferFormat::Rgba16f, 1.0),
+                o(BufferFormat::Rgba32f, 0.125),
+                o(BufferFormat::Rgba32f, 1.0),
+            ]
+        );
+        assert_eq!(BufferOptions::default(), o(BufferFormat::Rgba32f, 1.0));
+    }
+
+    #[test]
+    fn bad_buffer_options_are_errors() {
+        for (options, want) in [
+            (
+                "format=rgba8",
+                "unknown value \"rgba8\" for format (use rgba32f or rgba16f)",
+            ),
+            ("format=RGBA16F", "unknown value \"RGBA16F\" for format"),
+            (
+                "scale=0.1",
+                "scale must be a number from 0.125 to 1, got \"0.1\"",
+            ),
+            (
+                "scale=2",
+                "scale must be a number from 0.125 to 1, got \"2\"",
+            ),
+            ("scale=NaN", "scale must be a number"),
+            ("scale=1/2", "scale must be a number"),
+            ("scale=", "scale must be a number"),
+            ("filter=nearest", "unknown option \"filter\""),
+            ("b.glsl", "expected key=value, got \"b.glsl\""),
+        ] {
+            let e = parse_glsl(&format!("\n// @bufferB a.glsl {options}")).unwrap_err();
+            assert!(
+                e.starts_with(&format!("2: @bufferB: {want}")),
+                "{options}: {e}"
+            );
+        }
+        // ほかのファイルの指定には書けない。
+        for name in ["common", "cubemapA", "lua"] {
+            let e = parse_glsl(&format!("// @{name} a.glsl scale=0.5")).unwrap_err();
+            assert_eq!(e, format!("1: @{name}: unexpected argument \"scale=0.5\""));
+        }
     }
 
     #[test]
