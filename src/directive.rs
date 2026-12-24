@@ -11,6 +11,8 @@
 //! // @iChannel0 sky.jpg type=cubemap
 //! // @cubemapA cube.glsl
 //! // @iChannel1 cubemapA filter=mipmap
+//! // @lua petals.lua
+//! // @iChannel3 lua
 //! ```
 //!
 //! ```lua
@@ -23,7 +25,7 @@
 //! - ファイルの先頭から、コメント（行コメント・ブロックコメント）と空行が続く間に書く。
 //!   それより後ろの行コメントに書いた指定はエラーにする
 //! - 大文字・小文字を問わず `@ichannel` か `@image` で始まる名前（シェーダーでは `@buffer`・`@common`・`@cubemap` も、
-//!   Lua では `@keep` も、どちらでも `@moonshade` も）だけを指定として確かめる。それ以外の `@author` などは、ただのコメントとして無視する
+//!   Lua では `@keep` も、どちらでも `@moonshade` も）と、シェーダーの `@lua` だけを指定として確かめる。それ以外の `@author` などは、ただのコメントとして無視する
 
 use std::path::{Path, PathBuf};
 
@@ -153,6 +155,19 @@ pub struct AudioRef {
     pub line: usize,
 }
 
+/// Lua の絵を読むチャンネルの指定と、Lua のファイルの指定（`@lua`）の名前（#174）。
+pub const LUA: &str = "lua";
+
+/// `@iChannelN lua` のように、チャンネルに `@lua` の絵を渡す指定（#174）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LuaRef {
+    /// チャンネルの番号（0〜3）。
+    pub channel: usize,
+    /// filter と wrap だけを使う。既定はバッファーと同じ linear・clamp。
+    pub sampler: Sampler,
+    pub line: usize,
+}
+
 /// 組み込みの 3D ノイズの名前（#70）。
 pub const NOISE_NAMES: [(&str, Noise); 2] =
     [("noise3d-grey", Noise::Grey), ("noise3d-rgba", Noise::Rgba)];
@@ -249,17 +264,20 @@ pub struct GlslHeader {
     pub audio_refs: Vec<AudioRef>,
     pub noise_refs: Vec<NoiseRef>,
     pub cubemap_refs: Vec<CubemapRef>,
+    pub lua_refs: Vec<LuaRef>,
     /// `@bufferA`〜`@bufferD`。添字はバッファーの添字。
     pub buffers: [Option<FileDecl>; 4],
     pub common: Option<FileDecl>,
     /// `@cubemapA`（#72）。
     pub cubemap: Option<FileDecl>,
+    /// `@lua`（#174）。
+    pub lua: Option<FileDecl>,
     /// `@moonshade`（#165）。書かなければ None（1 とみなす）。
     pub moonshade: Option<VersionDecl>,
 }
 
 impl GlslHeader {
-    /// `@bufferA`〜`D`・`@common`・`@cubemapA`・`@moonshade` の、最初に書かれた行。どれもなければ None。
+    /// `@bufferA`〜`D`・`@common`・`@cubemapA`・`@lua`・`@moonshade` の、最初に書かれた行。どれもなければ None。
     /// どれも Image のファイルにだけ書ける。
     pub fn first_pass_decl(&self) -> Option<(usize, String)> {
         let buffers = self.buffers.iter().enumerate().filter_map(|(i, d)| {
@@ -271,6 +289,7 @@ impl GlslHeader {
             .cubemap
             .iter()
             .map(|d| (d.line, format!("@{CUBEMAP_NAME}")));
+        let lua = self.lua.iter().map(|d| (d.line, format!("@{LUA}")));
         let moonshade = self
             .moonshade
             .iter()
@@ -278,11 +297,12 @@ impl GlslHeader {
         buffers
             .chain(common)
             .chain(cubemap)
+            .chain(lua)
             .chain(moonshade)
             .min_by_key(|(line, _)| *line)
     }
 
-    /// 画像・バッファー・ノイズ・キーボード・音・Cubemap A の指定のうち、最初に書かれた行。どれもなければ None。
+    /// 画像・バッファー・ノイズ・キーボード・音・Cubemap A・Lua の絵の指定のうち、最初に書かれた行。どれもなければ None。
     pub fn first_channel(&self) -> Option<(usize, usize)> {
         let images = self
             .images
@@ -293,12 +313,14 @@ impl GlslHeader {
         let audio = self.audio_refs.iter().map(|r| (r.line, r.channel));
         let noise = self.noise_refs.iter().map(|r| (r.line, r.channel));
         let cubemap = self.cubemap_refs.iter().map(|r| (r.line, r.channel));
+        let lua = self.lua_refs.iter().map(|r| (r.line, r.channel));
         images
             .chain(refs)
             .chain(noise)
             .chain(keyboard)
             .chain(audio)
             .chain(cubemap)
+            .chain(lua)
             .min_by_key(|(line, _)| *line)
     }
 }
@@ -311,9 +333,12 @@ enum Item {
     AudioRef(AudioRef),
     NoiseRef(NoiseRef),
     CubemapRef(CubemapRef),
+    LuaRef(LuaRef),
     Buffer(usize, FileDecl),
     Common(FileDecl),
     Cubemap(FileDecl),
+    /// シェーダーの `@lua`（#174）。
+    Lua(FileDecl),
     /// Lua の `@keep`（#83）。値は行番号。
     Keep(usize),
     /// `@moonshade`（#165）。
@@ -377,6 +402,9 @@ fn parse_for(src: &str, syntax: Syntax, package: &str) -> Result<LuaHeader, Stri
             Item::CubemapRef(CubemapRef { line, .. }) | Item::Cubemap(FileDecl { line, .. }) => {
                 return Err(format!("{line}: cubemaps can only be used in shaders"));
             }
+            Item::LuaRef(LuaRef { line, .. }) | Item::Lua(FileDecl { line, .. }) => {
+                return Err(format!("{line}: @lua can only be used in shaders"));
+            }
             Item::Buffer(_, d) | Item::Common(d) => {
                 return Err(format!("{}: buffers can only be used in shaders", d.line));
             }
@@ -410,6 +438,7 @@ fn parse_glsl_for(src: &str, package: &str) -> Result<GlslHeader, String> {
             Item::AudioRef(r) => h.audio_refs.push(r),
             Item::NoiseRef(r) => h.noise_refs.push(r),
             Item::CubemapRef(r) => h.cubemap_refs.push(r),
+            Item::LuaRef(r) => h.lua_refs.push(r),
             Item::Buffer(i, d) => {
                 if h.buffers[i].is_some() {
                     return Err(format!(
@@ -430,6 +459,12 @@ fn parse_glsl_for(src: &str, package: &str) -> Result<GlslHeader, String> {
                     return Err(format!("{}: @{CUBEMAP_NAME} is specified twice", d.line));
                 }
                 h.cubemap = Some(d);
+            }
+            Item::Lua(d) => {
+                if h.lua.is_some() {
+                    return Err(format!("{}: @{LUA} is specified twice", d.line));
+                }
+                h.lua = Some(d);
             }
             Item::Moonshade(d) => set_moonshade(&mut h.moonshade, d)?,
             // @keep は Lua の指定としてだけ読むので、ここには来ない。
@@ -483,6 +518,7 @@ fn items(src: &str, syntax: Syntax) -> Result<Vec<Item>, String> {
             Item::AudioRef(r) => Some(r.channel.to_string()),
             Item::NoiseRef(r) => Some(r.channel.to_string()),
             Item::CubemapRef(r) => Some(r.channel.to_string()),
+            Item::LuaRef(r) => Some(r.channel.to_string()),
             _ => None,
         };
         if let Some(name) = name {
@@ -538,7 +574,7 @@ fn block_comment_start(t: &str, syntax: Syntax) -> Option<(String, usize)> {
 }
 
 /// 行コメントの中身が `@ichannel…` か `@image…` か `@moonshade…`（シェーダーでは `@buffer…`・`@common…`・`@cubemap…` も、
-/// Lua では `@keep…` も）で始まっていれば、その名前。
+/// Lua では `@keep…` も）で始まっているか、シェーダーで `@lua` なら、その名前。
 fn directive_name(comment: &str, syntax: Syntax) -> Option<&str> {
     let rest = comment.trim_start().strip_prefix('@')?;
     let name = rest.split_whitespace().next().unwrap_or("");
@@ -550,7 +586,9 @@ fn directive_name(comment: &str, syntax: Syntax) -> Option<&str> {
         || (syntax == Syntax::Glsl
             && (lower.starts_with("buffer")
                 || lower.starts_with("common")
-                || lower.starts_with("cubemap")));
+                || lower.starts_with("cubemap")
+                // `@luminance` のようなただのコメントを指定とみなさないように、全体が同じときだけ。
+                || lower == LUA));
     known.then_some(name)
 }
 
@@ -610,15 +648,20 @@ enum DeclTarget {
     Buffer(usize),
     Common,
     Cubemap,
+    Lua,
 }
 
-/// `@bufferA a.glsl`・`@common common.glsl`・`@cubemapA cube.glsl` を読む。
+/// `@bufferA a.glsl`・`@common common.glsl`・`@cubemapA cube.glsl`・`@lua petals.lua` を読む。
 fn file_decl(name: &str, args: Vec<String>, line: usize) -> Result<Item, String> {
     let err = |msg: String| format!("{line}: {msg}");
     let target = if name == "common" {
         DeclTarget::Common
     } else if name == CUBEMAP_NAME {
         DeclTarget::Cubemap
+    } else if name == LUA {
+        DeclTarget::Lua
+    } else if name.eq_ignore_ascii_case(LUA) {
+        return Err(err(format!("unknown directive @{name} (use @{LUA})")));
     } else if name.to_ascii_lowercase().starts_with("cubemap") {
         return Err(err(format!(
             "unknown directive @{name} (use @{CUBEMAP_NAME})"
@@ -648,6 +691,7 @@ fn file_decl(name: &str, args: Vec<String>, line: usize) -> Result<Item, String>
         DeclTarget::Buffer(i) => Item::Buffer(i, decl),
         DeclTarget::Common => Item::Common(decl),
         DeclTarget::Cubemap => Item::Cubemap(decl),
+        DeclTarget::Lua => Item::Lua(decl),
     })
 }
 
@@ -659,7 +703,11 @@ fn directive(comment: &str, syntax: Syntax, line: usize) -> Result<Option<Item>,
     let err = |msg: String| format!("{line}: {msg}");
     let args = tokenize(comment.trim_start()[1 + name.len()..].trim()).map_err(err)?;
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("buffer") || lower.starts_with("common") || lower.starts_with("cubemap") {
+    if lower.starts_with("buffer")
+        || lower.starts_with("common")
+        || lower.starts_with("cubemap")
+        || lower == LUA
+    {
         return file_decl(name, args, line).map(Some);
     }
     if lower.starts_with("moonshade") {
@@ -695,6 +743,14 @@ fn directive(comment: &str, syntax: Syntax, line: usize) -> Result<Option<Item>,
             Item::BufferRef(BufferRef {
                 channel,
                 buffer,
+                sampler,
+                line,
+            })
+        }
+        Target::Lua => {
+            let (sampler, _) = sampler_options(target, syntax, args).map_err(err)?;
+            Item::LuaRef(LuaRef {
+                channel,
                 sampler,
                 line,
             })
@@ -788,6 +844,8 @@ enum Target {
     CubemapPass,
     Keyboard,
     Audio,
+    /// `lua`（#174）。
+    Lua,
     /// 画像のファイル。
     Image,
 }
@@ -806,7 +864,11 @@ fn channel_target(path: &str, syntax: Syntax) -> Result<Target, String> {
     if is_cubemap(path)? {
         return Ok(Target::CubemapPass);
     }
-    for (name, target) in [(KEYBOARD, Target::Keyboard), (AUDIO, Target::Audio)] {
+    for (name, target) in [
+        (KEYBOARD, Target::Keyboard),
+        (AUDIO, Target::Audio),
+        (LUA, Target::Lua),
+    ] {
         if path == name {
             return Ok(target);
         }
@@ -823,8 +885,8 @@ fn channel_target(path: &str, syntax: Syntax) -> Result<Target, String> {
 /// 参照先ごとの読み方の既定値。
 fn default_sampler(target: Target, syntax: Syntax) -> Sampler {
     match target {
-        // Shadertoy でバッファーを選んだときの既定（#57）。
-        Target::Buffer(_) => Sampler {
+        // Shadertoy でバッファーを選んだときの既定（#57）。Lua の絵も同じにする（#174）。
+        Target::Buffer(_) | Target::Lua => Sampler {
             filter: Filter::Linear,
             wrap: Wrap::Clamp,
             vflip: false,
@@ -847,14 +909,19 @@ fn default_sampler(target: Target, syntax: Syntax) -> Sampler {
     }
 }
 
-/// バッファー・ノイズ・画像の `key=value` のオプションを読む。読み方と、`type=cubemap` かを返す。
+/// バッファー・Lua の絵・ノイズ・画像の `key=value` のオプションを読む。読み方と、`type=cubemap` かを返す。
 fn sampler_options(
     target: Target,
     syntax: Syntax,
     args: impl Iterator<Item = String>,
 ) -> Result<(Sampler, bool), String> {
-    let buffer = matches!(target, Target::Buffer(_));
-    let noise = matches!(target, Target::Noise(_));
+    // vflip と type を書けない参照先の、エラーに書く名前。
+    let no_image_options = match target {
+        Target::Buffer(_) => Some("a buffer"),
+        Target::Noise(_) => Some("noise"),
+        Target::Lua => Some(LUA),
+        _ => None,
+    };
     let mut sampler = default_sampler(target, syntax);
     let mut cubemap = false;
     // キューブマップでは wrap と vflip を書けない。オプションの順番を問わないように、最後に確かめる。
@@ -873,8 +940,9 @@ fn sampler_options(
                     _ => return Err(bad()),
                 }
             }
-            "vflip" if buffer => return Err("vflip cannot be used with a buffer".into()),
-            "vflip" if noise => return Err("vflip cannot be used with noise".into()),
+            "vflip" | "type" if let Some(what) = no_image_options => {
+                return Err(format!("{key} cannot be used with {what}"));
+            }
             "vflip" if syntax == Syntax::Glsl => {
                 wrote_vflip = true;
                 sampler.vflip = match value {
@@ -883,8 +951,6 @@ fn sampler_options(
                     _ => return Err(bad()),
                 }
             }
-            "type" if buffer => return Err("type cannot be used with a buffer".into()),
-            "type" if noise => return Err("type cannot be used with noise".into()),
             "type" if syntax == Syntax::Glsl => {
                 cubemap = match value {
                     "cubemap" => true,
@@ -1988,6 +2054,85 @@ mod tests {
         assert_eq!(h.noise_refs[0].channel, 2);
         assert_eq!(h.cubemap_refs[0].channel, 1);
         assert_eq!(h.keyboard_refs[0].channel, 0);
+    }
+
+    #[test]
+    fn reads_the_lua_file_and_its_channels() {
+        let h = parse_glsl(
+            "// @lua \"my petals.lua\"\n// @iChannel0 lua\n// @iChannel2 lua filter=mipmap wrap=repeat\n",
+        )
+        .unwrap();
+        assert_eq!(
+            h.lua,
+            Some(FileDecl {
+                path: "my petals.lua".into(),
+                line: 1
+            })
+        );
+        // 既定はバッファーと同じ linear・clamp。
+        let lua_ref = |channel, filter, wrap, line| LuaRef {
+            channel,
+            sampler: Sampler {
+                filter,
+                wrap,
+                vflip: false,
+            },
+            line,
+        };
+        assert_eq!(
+            h.lua_refs,
+            [
+                lua_ref(0, Filter::Linear, Wrap::Clamp, 2),
+                lua_ref(2, Filter::Mipmap, Wrap::Repeat, 3)
+            ]
+        );
+        assert!(h.images.is_empty());
+        assert_eq!(h.first_pass_decl(), Some((1, "@lua".into())));
+        assert_eq!(h.first_channel(), Some((2, 0)));
+        // ./lua は画像のファイル。`@lua` で始まるだけの別の名前は、ただのコメント。
+        let h = parse_glsl("// @luminance 0.5\n// @iChannel0 ./lua\n").unwrap();
+        assert!(h.lua.is_none() && h.lua_refs.is_empty());
+        assert_eq!(h.images[0].path, "./lua");
+        // Lua の壁紙では、@lua はただのコメント、lua は画像のファイルの名前。
+        let specs = lua("-- @lua a.lua\n-- @image x lua\n").unwrap();
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].path, "lua");
+    }
+
+    #[test]
+    fn bad_lua_directives_are_errors() {
+        for (src, want) in [
+            ("// @lua", "1: @lua: expected a path"),
+            (
+                "// @lua a.lua b.lua",
+                "1: @lua: unexpected argument \"b.lua\"",
+            ),
+            ("// @Lua a.lua", "1: unknown directive @Lua (use @lua)"),
+            ("// @lua a.lua\n// @lua b.lua", "2: @lua is specified twice"),
+            (
+                "// @iChannel0 Lua",
+                "1: @iChannel0: unknown channel \"Lua\" (write lua; use ./Lua for a file)",
+            ),
+            (
+                "// @iChannel0 lua vflip=false",
+                "1: @iChannel0: vflip cannot be used with lua",
+            ),
+            (
+                "// @iChannel0 lua type=cubemap",
+                "1: @iChannel0: type cannot be used with lua",
+            ),
+            (
+                "// @iChannel0 lua\n// @iChannel0 bufferA",
+                "2: @iChannel0 is specified twice",
+            ),
+            (
+                "void f() {}\n// @lua a.lua",
+                "2: @lua must be in the comments at the top",
+            ),
+        ] {
+            let e = parse_glsl(src).unwrap_err();
+            assert!(e.starts_with(want), "{src:?}: {e}");
+        }
     }
 
     #[test]

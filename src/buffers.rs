@@ -37,12 +37,11 @@ struct Buffer {
 pub struct BufferSet {
     size: (u32, u32),
     bufs: [Option<Buffer>; 4],
-    /// filter（nearest・linear・mipmap）× wrap（clamp・repeat）の sampler。
-    samplers: [glow::Sampler; 6],
+    samplers: Samplers,
 }
 
 /// ミップマップのすべての段の数。
-fn mip_levels(size: (u32, u32)) -> i32 {
+pub fn mip_levels(size: (u32, u32)) -> i32 {
     (32 - size.0.max(size.1).max(1).leading_zeros()) as i32
 }
 
@@ -175,27 +174,18 @@ fn sampler_index(s: Sampler) -> usize {
     f * WRAPS.len() + w
 }
 
-impl BufferSet {
-    /// `declared` のバッファーを作る。`mipmap` はどれかのパスが mipmap で読むバッファー。
-    /// `float_linear` は `check_support` の結果。
-    pub fn new(
-        gl: &glow::Context,
-        size: (u32, u32),
-        declared: [bool; 4],
-        mipmap: [bool; 4],
-        float_linear: bool,
-    ) -> Result<Self, String> {
-        drain_errors(gl);
+/// filter（nearest・linear・mipmap）× wrap（clamp・repeat）の sampler。
+pub struct Samplers([glow::Sampler; 6]);
+
+impl Samplers {
+    /// `linear` が false なら、線形フィルターで読めないテクスチャーのために、どれも nearest にする。
+    pub fn new(gl: &glow::Context, linear: bool) -> Result<Self, String> {
         let mut samplers = Vec::with_capacity(6);
         for filter in FILTERS {
             for wrap in WRAPS {
                 let s = unsafe { gl.create_sampler()? };
                 // 線形フィルターで読めなければ、Shadertoy と同じく nearest にする。
-                let filter = if float_linear {
-                    filter
-                } else {
-                    Filter::Nearest
-                };
+                let filter = if linear { filter } else { Filter::Nearest };
                 let (min, mag) = match filter {
                     Filter::Nearest => (glow::NEAREST, glow::NEAREST),
                     Filter::Linear => (glow::LINEAR, glow::LINEAR),
@@ -214,10 +204,36 @@ impl BufferSet {
                 samplers.push(s);
             }
         }
+        Ok(Self(samplers.try_into().unwrap_or_else(|_| unreachable!())))
+    }
+
+    pub fn get(&self, s: Sampler) -> glow::Sampler {
+        self.0[sampler_index(s)]
+    }
+
+    pub fn delete(self, gl: &glow::Context) {
+        for s in self.0 {
+            unsafe { gl.delete_sampler(s) };
+        }
+    }
+}
+
+impl BufferSet {
+    /// `declared` のバッファーを作る。`mipmap` はどれかのパスが mipmap で読むバッファー。
+    /// `float_linear` は `check_support` の結果。
+    pub fn new(
+        gl: &glow::Context,
+        size: (u32, u32),
+        declared: [bool; 4],
+        mipmap: [bool; 4],
+        float_linear: bool,
+    ) -> Result<Self, String> {
+        drain_errors(gl);
+        let samplers = Samplers::new(gl, float_linear)?;
         let mut set = Self {
             size,
             bufs: Default::default(),
-            samplers: samplers.try_into().unwrap_or_else(|_| unreachable!()),
+            samplers,
         };
         for i in 0..4 {
             if !declared[i] {
@@ -300,7 +316,7 @@ impl BufferSet {
     }
 
     pub fn sampler(&self, s: Sampler) -> glow::Sampler {
-        self.samplers[sampler_index(s)]
+        self.samplers.get(s)
     }
 
     /// バッファー `i` の、読まない方へ描き始める。
@@ -323,9 +339,7 @@ impl BufferSet {
         for b in self.bufs.into_iter().flatten() {
             b.delete(gl);
         }
-        for s in self.samplers {
-            unsafe { gl.delete_sampler(s) };
-        }
+        self.samplers.delete(gl);
     }
 }
 

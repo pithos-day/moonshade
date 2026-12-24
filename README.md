@@ -4,7 +4,7 @@ Lua / GLSL で書けるライブ壁紙。Wayland（wlr-layer-shell）の背景�
 
 Lua の壁紙は、点や線などの図形を「1 フレームに一度だけ計算して、図形として GPU に送る」ので、
 全ピクセルで同じ計算を繰り返すシェーダー方式の壁紙より GPU の負荷が小さい。
-Shadertoy 形式の GLSL も、そのまま壁紙にできる。
+Shadertoy 形式の GLSL も、そのまま壁紙にできる。Lua で描いた絵を GLSL で加工・合成することもできる。
 詳しくは[ドキュメント](docs/README.md)を参照。
 
 ## ビルド
@@ -37,7 +37,7 @@ moonshade [-h] [-v] [-o OUTPUT] [-f FPS] [-s SCALE] [-l background|bottom|top|ov
 - `-p`, `--perf`: 壁紙の負荷を標準エラー出力に 1 秒ごとに出す
 - `-h`, `--help`: 使い方を出して終了する
 - `-v`, `--version`: 名前と版を 1 行で出して終了する
-- 壁紙のファイルを保存すると、自動で読み直す。壁紙が使う画像（Lua の `@image`、GLSL の `@iChannel`）や、GLSL のバッファー・Common のファイル（`@bufferA`〜`@bufferD`・`@common`）を保存したときも読み直す
+- 壁紙のファイルを保存すると、自動で読み直す。壁紙が使う画像（Lua の `@image`、GLSL の `@iChannel`）や、GLSL のバッファー・Common・Lua のファイル（`@bufferA`〜`@bufferD`・`@common`・`@lua`）を保存したときも読み直す
 
 例:
 
@@ -46,6 +46,7 @@ moonshade examples/geometry.lua          # 全出力に描画する
 moonshade -o DP-1 examples/geometry.lua  # DP-1 だけに描画する
 moonshade examples/aurora.glsl           # GLSL の壁紙
 moonshade examples/reaction              # バッファーを使う GLSL の壁紙（ディレクトリ）
+moonshade examples/petals                # Lua の絵を GLSL で合成する壁紙（ディレクトリ）
 moonshade reaction.zip                   # 同じものを zip にしたもの
 ```
 
