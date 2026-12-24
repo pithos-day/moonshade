@@ -2,6 +2,18 @@
 
 版ごとの変更を記録する。版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に従う。1.0.0 より前は、マイナーバージョンを上げるときに互換性のない変更を含むことがある。互換性を保つ範囲は [docs/compatibility.md](docs/compatibility.md) を参照。
 
+## [1.1.0] - 2026-12-25
+
+### 追加
+
+- GLSL の壁紙から、Lua で動かして描いた絵を `iChannel` で読める。`// @lua petals.lua` で宣言し、`// @iChannel0 lua` で読む。例は `examples/petals/`。詳しくは [docs/shader.md](docs/shader.md#lua-の絵)（#174、#176）
+- GLSL の壁紙のバッファーごとに、形式と解像度を選んで軽くできる。`// @bufferA a.glsl format=rgba16f scale=0.5` のように書く。書かなければ今までと同じ（RGBA32F・等倍）。詳しくは [docs/shader.md](docs/shader.md#バッファーを軽くする)（#177、#179）
+
+### 変更
+
+- GLSL の壁紙の先頭のコメントに書いた `@lua` を、指定として読む。今まではただのコメントとして無視していた（#174、#176）
+- GLSL の壁紙の `// @iChannel0 lua` は、`lua` という名前の画像のファイルではなく、Lua の絵を指す。画像のファイルは `./lua` と書く（#174、#176）
+
 ## [1.0.0] - 2026-12-17
 
 1.0.0 からは、[docs/compatibility.md](docs/compatibility.md) の「互換性を保つもの」を互換性なく変えるときだけ、メジャーバージョンを上げる（#164、#166）。
@@ -57,6 +69,7 @@
 - 出力の小数の倍率（`wp_fractional_scale_v1`）に合わせて描く
 - Lua の壁紙のサンドボックスと、暴走したスクリプトへの制限（読み込み 2 秒・毎フレーム 0.25 秒・1 フレーム 100 万図形、5 秒戻らなければ終了コード 3 で終了）。GLSL の壁紙は 1 フレームの GPU 時間が 0.25 秒を超えたら止める
 
+[1.1.0]: https://github.com/pithos-day/moonshade/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pithos-day/moonshade/releases/tag/v1.0.0
 [0.3.0]: https://github.com/pithos-day/moonshade/releases/tag/v0.3.0
 [0.2.0]: https://github.com/pithos-day/moonshade/releases/tag/v0.2.0
