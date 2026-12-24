@@ -1,6 +1,6 @@
 //! シェーダーの壁紙のマルチパス（#57）: Image のファイルと、そこから指定された
 //! バッファー（`@bufferA`〜`@bufferD`）・Common（`@common`）・Cubemap A（`@cubemapA`、#72）のファイルを読み、
-//! 指定を確かめる。
+//! 指定を確かめる。`@lua`（#174）の Lua のファイルもここで読む。
 //!
 //! GPU には触れない。描くのは `shader.rs`、バッファーのテクスチャーは `buffers.rs`、Cubemap A のテクスチャーは
 //! `cubemap_pass.rs`。
@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::directive::{
-    self, BUFFER_NAMES, BufferRef, CUBEMAP_NAME, CubemapRef, FileDecl, GlslHeader, ImageSpec,
-    NoiseRef,
+    self, BUFFER_NAMES, BufferRef, CUBEMAP_NAME, CubemapRef, FileDecl, GlslHeader, ImageSpec, LUA,
+    LuaHeader, NoiseRef, Sampler, Syntax,
 };
 use crate::source::Source;
 
@@ -58,6 +58,15 @@ impl PassFile {
         ch
     }
 
+    /// チャンネルの番号ごとの、`@lua` の絵の読み方（#174）。
+    pub fn lua_channels(&self) -> [Option<Sampler>; 4] {
+        let mut ch = [None; 4];
+        for r in &self.header.lua_refs {
+            ch[r.channel] = Some(r.sampler);
+        }
+        ch
+    }
+
     pub fn images(&self) -> &[ImageSpec] {
         &self.header.images
     }
@@ -83,6 +92,14 @@ impl PassFile {
     }
 }
 
+/// `@lua` の Lua のファイル（#174）。
+#[derive(Debug)]
+pub struct LuaFile {
+    pub path: PathBuf,
+    pub src: String,
+    pub header: LuaHeader,
+}
+
 /// シェーダーの壁紙を作るファイルのすべて。
 #[derive(Debug)]
 pub struct ShaderFiles {
@@ -92,6 +109,8 @@ pub struct ShaderFiles {
     pub common: Option<(PathBuf, String)>,
     /// `@cubemapA` のファイル（#72）。
     pub cubemap: Option<PassFile>,
+    /// `@lua` のファイル（#174）。
+    pub lua: Option<LuaFile>,
 }
 
 /// `path` のファイルの中身 `src` の、先頭のコメントの指定を読む。指定のパスがこの壁紙で使えるかも
@@ -103,7 +122,8 @@ fn parse(source: &Source, path: &Path, src: &str) -> Result<GlslHeader, String> 
         .iter()
         .flatten()
         .chain(&header.common)
-        .chain(&header.cubemap);
+        .chain(&header.cubemap)
+        .chain(&header.lua);
     let paths = decls
         .map(|d| (d.line, &d.path))
         .chain(header.images.iter().map(|s| (s.line, &s.path)));
@@ -139,6 +159,11 @@ impl ShaderFiles {
             None => None,
         };
 
+        let lua = match &image.header.lua {
+            Some(decl) => Some(read_lua(source, path, decl, watch)?),
+            None => None,
+        };
+
         let common = match &image.header.common {
             Some(decl) => {
                 let file = read_decl(source, path, decl, "common", watch)?;
@@ -164,6 +189,7 @@ impl ShaderFiles {
             buffers,
             common,
             cubemap,
+            lua,
         };
         for pass in files.passes() {
             for r in &pass.header.buffer_refs {
@@ -182,6 +208,15 @@ impl ShaderFiles {
                 return Err(format!(
                     "{}:{}: @iChannel{}: {CUBEMAP_NAME} is not declared \
                      (write // @{CUBEMAP_NAME} <file> in {})",
+                    pass.path.display(),
+                    r.line,
+                    r.channel,
+                    files.image.path.display()
+                ));
+            }
+            if let (Some(r), None) = (pass.header.lua_refs.first(), &files.lua) {
+                return Err(format!(
+                    "{}:{}: @iChannel{}: {LUA} is not declared (write // @{LUA} <file> in {})",
                     pass.path.display(),
                     r.line,
                     r.channel,
@@ -236,6 +271,16 @@ impl ShaderFiles {
         })
     }
 
+    /// どれかのパスが `@lua` の絵を mipmap で読むか（#174）。
+    pub fn mipmapped_lua(&self) -> bool {
+        self.passes().any(|p| {
+            p.header
+                .lua_refs
+                .iter()
+                .any(|r| r.sampler.filter == directive::Filter::Mipmap)
+        })
+    }
+
     /// どれかのパスがバッファーを linear か mipmap で読むか。
     pub fn filters_buffers(&self) -> bool {
         self.passes().any(|p| {
@@ -268,13 +313,40 @@ fn read_decl(
     name: &str,
     watch: &mut Vec<PathBuf>,
 ) -> Result<PassFile, String> {
+    let (path, src) = read_decl_src(source, image, decl, name, watch)?;
+    let header = parse(source, &path, &src)?;
+    Ok(PassFile { path, src, header })
+}
+
+/// `@{name}` で指定されたファイルの場所と中身を読む。読む前に、そのパスを `watch` へ足す。
+fn read_decl_src(
+    source: &Source,
+    image: &Path,
+    decl: &FileDecl,
+    name: &str,
+    watch: &mut Vec<PathBuf>,
+) -> Result<(PathBuf, String), String> {
     let path = decl.resolve(image);
     watch.push(path.clone());
     let src = source
         .read_to_string(&path)
         .map_err(|e| format!("{}:{}: @{name}: {e}", image.display(), decl.line))?;
-    let header = parse(source, &path, &src)?;
-    Ok(PassFile { path, src, header })
+    Ok((path, src))
+}
+
+/// `@lua` のファイルを読み、そこから指定された画像を `watch` へ足す（#174）。
+/// 画像のパスは、読み込むときに確かめる（`lua_images::Images::load`）。
+fn read_lua(
+    source: &Source,
+    image: &Path,
+    decl: &FileDecl,
+    watch: &mut Vec<PathBuf>,
+) -> Result<LuaFile, String> {
+    let (path, src) = read_decl_src(source, image, decl, LUA, watch)?;
+    let header =
+        directive::parse(&src, Syntax::Lua).map_err(|e| format!("{}:{e}", path.display()))?;
+    watch.extend(header.images.iter().map(|s| s.resolve(&path)));
+    Ok(LuaFile { path, src, header })
 }
 
 /// バッファー・Cubemap A のパスのファイルを読み、そこから指定された画像を `watch` へ足す。
@@ -574,6 +646,84 @@ mod tests {
             &format!("// @cubemapA cube.glsl\n// @iChannel0 cubemapA\n{MAIN}"),
         );
         assert!(!read(&image, &mut vec![]).unwrap().mipmapped_cubemap());
+    }
+
+    #[test]
+    fn reads_the_lua_file_and_watches_its_images() {
+        let d = Dir::new("lua");
+        std::fs::create_dir_all(d.0.join("lib")).unwrap();
+        d.write(
+            "lib/petals.lua",
+            "-- @keep\n-- @image petal petal.png\nfunction draw() end\n",
+        );
+        d.write(
+            "a.glsl",
+            &format!("// @iChannel1 lua filter=mipmap\n{MAIN}"),
+        );
+        let image = d.write(
+            "main.glsl",
+            &format!("// @lua lib/petals.lua\n// @bufferA a.glsl\n// @iChannel0 bufferA\n{MAIN}"),
+        );
+        let mut watch = vec![];
+        let f = read(&image, &mut watch).unwrap();
+        let lua = f.lua.as_ref().unwrap();
+        assert_eq!(lua.path, d.0.join("lib/petals.lua"));
+        assert!(lua.header.keep);
+        assert_eq!(f.passes().count(), 2);
+        assert_eq!(f.image.lua_channels(), [None; 4]);
+        assert!(f.buffers[0].as_ref().unwrap().lua_channels()[1].is_some());
+        assert!(f.mipmapped_lua());
+        // 画像のパスは、Lua のファイルのディレクトリから。
+        assert_eq!(
+            watch,
+            [
+                d.0.join("a.glsl"),
+                d.0.join("lib/petals.lua"),
+                d.0.join("lib/petal.png")
+            ]
+        );
+    }
+
+    #[test]
+    fn lua_file_errors_name_the_file_and_line() {
+        let d = Dir::new("luaerr");
+        d.write("ok.lua", "");
+        d.write("bad.lua", "\n-- @image x\n");
+        d.write("reads.glsl", &format!("// @iChannel2 lua\n{MAIN}"));
+        d.write("declares.glsl", &format!("// @lua ok.lua\n{MAIN}"));
+        for (header, want) in [
+            (
+                "// @iChannel0 lua\n",
+                "main.glsl:1: @iChannel0: lua is not declared (write // @lua <file> in ",
+            ),
+            (
+                "// @bufferA reads.glsl\n",
+                "reads.glsl:1: @iChannel2: lua is not declared",
+            ),
+            (
+                "// @bufferA declares.glsl\n",
+                "declares.glsl:1: @lua can only be written in the Image file",
+            ),
+            (
+                "// @common declares.glsl\n",
+                "declares.glsl:1: @lua cannot be written in the Common file",
+            ),
+            (
+                "// @lua ok.lua\n// @common reads.glsl\n",
+                "reads.glsl:1: @iChannel2 cannot be written in the Common file",
+            ),
+            ("// @lua bad.lua\n", "bad.lua:2: "),
+            ("// @lua none.lua\n", "main.glsl:1: @lua: "),
+        ] {
+            let image = d.write("main.glsl", &format!("{header}{MAIN}"));
+            let e = read(&image, &mut vec![]).unwrap_err();
+            assert!(e.contains(want), "{header:?}: {e}");
+        }
+        // 読めなかったファイルも見張る。
+        let image = d.write("main.glsl", &format!("// @lua none.lua\n{MAIN}"));
+        let mut watch = vec![];
+        assert!(read(&image, &mut watch).is_err());
+        assert_eq!(watch, [d.0.join("none.lua")]);
     }
 
     #[test]

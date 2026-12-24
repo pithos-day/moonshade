@@ -1,13 +1,17 @@
-//! Lua の壁紙の `-- @keep`（#83）: 前のフレームの絵を残すテクスチャー。
+//! Lua の絵を描くテクスチャー。Lua の壁紙の `-- @keep`（#83）で前のフレームの絵を残すのと、
+//! GLSL の壁紙の `@lua`（#174）で Lua の絵を `iChannel` に渡すのに使う。
 //!
 //! - `@keep` を書いた壁紙は、出力ごとに 1 枚のテクスチャーに描き、描き終えたら画面へ写す。
 //!   `clear` を呼ばなかったフレームは、テクスチャーに残った前のフレームの絵の上に描く
 //! - 形式は RGBA16F。描き込むには `GL_EXT_color_buffer_float` か `GL_EXT_color_buffer_half_float` が要る
 //!   （16 ビットの浮動小数へのブレンドに `GL_EXT_float_blend` は要らない）。どちらも無いか、作れなければ RGBA8 にする
 //! - RGBA32F にしないのは、ブレンドが重いため（#99 で、半透明の矩形の多い壁紙の GPU 時間が約 3 倍になった）
-//! - 作ったときと、出力の大きさが変わったとき、壁紙を読み直したときは不透明の黒から始める
+//! - 作ったときと、出力の大きさが変わったとき、壁紙を読み直したときは、`@keep` の壁紙は不透明の黒、
+//!   `@lua` は透明（`Spec::background`）から始める
 
 use glow::HasContext;
+
+use crate::buffers::mip_levels;
 
 /// テクスチャーの形式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +36,35 @@ impl Format {
     }
 }
 
+/// テクスチャーの使い道ごとの違い。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spec {
+    /// エラーと警告に書く指定の名前。
+    pub label: &'static str,
+    /// 描き始めの色。
+    background: [f32; 4],
+    /// ミップマップの段も持つか。
+    mipmap: bool,
+}
+
+impl Spec {
+    /// Lua の壁紙の `-- @keep`。画面へ写すので、不透明の黒から始める。
+    pub const KEEP: Self = Self {
+        label: "@keep",
+        background: [0.0, 0.0, 0.0, 1.0],
+        mipmap: false,
+    };
+
+    /// GLSL の壁紙の `@lua`。背景に重ねられるように、透明から始める。
+    pub fn lua_layer(mipmap: bool) -> Self {
+        Self {
+            label: "@lua",
+            background: [0.0; 4],
+            mipmap,
+        }
+    }
+}
+
 /// RGBA16F に描き込めるか（`GL_EXT_color_buffer_float` か `GL_EXT_color_buffer_half_float` があるか）。
 pub fn half_float_renderable(has: impl Fn(&str) -> bool) -> bool {
     has("GL_EXT_color_buffer_float") || has("GL_EXT_color_buffer_half_float")
@@ -41,23 +74,28 @@ pub struct KeptFrame {
     tex: glow::Texture,
     fbo: glow::Framebuffer,
     size: (u32, u32),
+    spec: Spec,
 }
 
 impl KeptFrame {
-    /// `size` のテクスチャーを作り、不透明の黒で塗る。RGBA16F で作れなければ RGBA8 で作り、
+    /// `size` のテクスチャーを作り、`spec` の描き始めの色で塗る。RGBA16F で作れなければ RGBA8 で作り、
     /// その理由を `fallback` に返す。RGBA8 でも作れなければエラー。
-    pub fn new(gl: &glow::Context, size: (u32, u32)) -> Result<(Self, Option<String>), String> {
+    pub fn new(
+        gl: &glow::Context,
+        size: (u32, u32),
+        spec: Spec,
+    ) -> Result<(Self, Option<String>), String> {
         let ext = gl.supported_extensions();
         let reason = if !half_float_renderable(|e| ext.contains(e)) {
             "neither GL_EXT_color_buffer_float nor GL_EXT_color_buffer_half_float is available"
                 .to_string()
         } else {
-            match unsafe { Self::with_format(gl, size, Format::Rgba16f) } {
+            match unsafe { Self::with_format(gl, size, Format::Rgba16f, spec) } {
                 Ok(k) => return Ok((k, None)),
                 Err(e) => e,
             }
         };
-        let k = unsafe { Self::with_format(gl, size, Format::Rgba8) }?;
+        let k = unsafe { Self::with_format(gl, size, Format::Rgba8, spec) }?;
         Ok((k, Some(reason)))
     }
 
@@ -65,8 +103,11 @@ impl KeptFrame {
         gl: &glow::Context,
         size: (u32, u32),
         format: Format,
+        spec: Spec,
     ) -> Result<Self, String> {
         let name = format.name();
+        let label = spec.label;
+        let levels = if spec.mipmap { mip_levels(size) } else { 1 };
         unsafe {
             while gl.get_error() != glow::NO_ERROR {}
             let prev = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
@@ -74,7 +115,7 @@ impl KeptFrame {
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.tex_storage_2d(
                 glow::TEXTURE_2D,
-                1,
+                levels,
                 format.internal(),
                 size.0 as i32,
                 size.1 as i32,
@@ -91,15 +132,20 @@ impl KeptFrame {
             );
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             let error = gl.get_error();
-            let k = Self { tex, fbo, size };
+            let k = Self {
+                tex,
+                fbo,
+                size,
+                spec,
+            };
             let result = if error != glow::NO_ERROR {
                 Err(format!(
-                    "cannot create the @keep texture ({}x{} {name}, GL error 0x{error:X})",
+                    "cannot create the {label} texture ({}x{} {name}, GL error 0x{error:X})",
                     size.0, size.1
                 ))
             } else if status != glow::FRAMEBUFFER_COMPLETE {
                 Err(format!(
-                    "cannot create the @keep texture ({}x{} {name}): framebuffer is incomplete (0x{status:X})",
+                    "cannot create the {label} texture ({}x{} {name}): framebuffer is incomplete (0x{status:X})",
                     size.0, size.1
                 ))
             } else {
@@ -125,7 +171,22 @@ impl KeptFrame {
         self.fbo
     }
 
-    /// 不透明の黒で塗る。
+    pub fn texture(&self) -> glow::Texture {
+        self.tex
+    }
+
+    /// 描き終えた絵からミップマップを作る。`spec` でミップマップを持たないなら何もしない。
+    pub fn generate_mipmap(&self, gl: &glow::Context) {
+        if self.spec.mipmap {
+            unsafe {
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
+        }
+    }
+
+    /// 描き始めの色で塗る。
     pub fn clear(&self, gl: &glow::Context) {
         unsafe {
             let prev = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
@@ -135,10 +196,10 @@ impl KeptFrame {
         }
     }
 
-    /// つないである framebuffer を不透明の黒で塗る（scissor などは使っていない）。
+    /// つないである framebuffer を描き始めの色で塗る（scissor などは使っていない）。
     unsafe fn clear_bound(&self, gl: &glow::Context) {
         unsafe {
-            gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.0, 0.0, 0.0, 1.0]);
+            gl.clear_buffer_f32_slice(glow::COLOR, 0, &self.spec.background);
         }
     }
 
@@ -154,7 +215,6 @@ impl KeptFrame {
 mod tests {
     use super::*;
     use crate::gpu_test;
-    use crate::render::Renderer;
     use crate::script::Script;
 
     const W: u32 = 64;
@@ -175,16 +235,11 @@ mod tests {
                 return None;
             }
         }
-        let rgl = unsafe {
-            glow::Context::from_loader_function(|s| {
-                egl.get_proc_address(s)
-                    .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
-            })
-        };
-        let mut renderer = Renderer::from_gl(rgl).unwrap();
+        let mut renderer = gpu_test::renderer(&egl);
         let s = Script::from_source(src, "test", "TEST-1", 1, (W, H)).unwrap();
         let out = gpu_test::render(&gl, (W, H), || {
-            let kept = format.map(|f| unsafe { KeptFrame::with_format(&gl, (W, H), f) }.unwrap());
+            let kept = format
+                .map(|f| unsafe { KeptFrame::with_format(&gl, (W, H), f, Spec::KEEP) }.unwrap());
             for _ in 0..frames {
                 renderer.begin((W, H), (W, H));
                 let dl = s.frame(1.0 / 60.0).unwrap();

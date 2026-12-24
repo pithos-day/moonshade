@@ -44,9 +44,10 @@ use crate::cubemap_pass::{self, CubemapPass};
 use crate::directive::{self, Syntax};
 use crate::directive::{Filter, Sampler};
 use crate::egl::{EglContext, EglSurface};
-use crate::kept_frame::KeptFrame;
+use crate::kept_frame::{KeptFrame, Spec};
 use crate::keyboard::{self, Keys};
 use crate::lua_images::Images;
+use crate::lua_layer::LuaLayer;
 use crate::multipass::{PassFile, ShaderFiles};
 use crate::perf::{self, OutputStats};
 use crate::pointer::{self, Drag};
@@ -211,6 +212,16 @@ enum Content {
     Shader(Box<ShaderState>),
 }
 
+impl Content {
+    /// 動かしている Lua のスクリプト。Lua の壁紙と、`@lua` のある GLSL の壁紙（#174）にある。
+    fn script(&self) -> Option<&Script> {
+        match self {
+            Content::Lua(script) => Some(script),
+            Content::Shader(sh) => sh.lua.as_ref().map(LuaLayer::script),
+        }
+    }
+}
+
 /// 1 つのパスのプログラムと、チャンネルに渡すバッファー。
 struct Pass {
     program: ShaderProgram,
@@ -222,6 +233,8 @@ struct Pass {
     audio: [bool; 4],
     /// チャンネルごとの、Cubemap A を読むときの filter（#72）。Cubemap A を渡さないチャンネルは None。
     cubemap: [Option<Filter>; 4],
+    /// チャンネルごとの、`@lua` の絵を読むときの設定（#174）。渡さないチャンネルは None。
+    lua: [Option<Sampler>; 4],
 }
 
 impl Pass {
@@ -244,6 +257,7 @@ impl Pass {
             keyboard: file.keyboard_channels(),
             audio: file.audio_channels(),
             cubemap: file.cubemap_refs().map(|r| r.map(|r| r.sampler.filter)),
+            lua: file.lua_channels(),
         })
     }
 
@@ -262,6 +276,13 @@ impl Pass {
             let Some(t) = tex else { continue };
             for (i, _) in used.iter().enumerate().filter(|(_, u)| **u) {
                 b.set_input(i, t);
+            }
+        }
+        if let Some(layer) = inputs.lua {
+            for (i, s) in self.lua.iter().enumerate() {
+                if let Some(s) = s {
+                    b.set_buffer(i, layer.texture(), layer.sampler(*s), layer.size());
+                }
             }
         }
         if let Some(set) = buffers {
@@ -284,11 +305,12 @@ impl Pass {
     }
 }
 
-/// キーボードの入力と音のテクスチャー。使わない壁紙では None。
+/// キーボードの入力と音のテクスチャーと、`@lua` の絵。使わない壁紙では None。
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
     keyboard: Option<&'a Texture>,
     audio: Option<&'a Texture>,
+    lua: Option<&'a LuaLayer>,
 }
 
 /// Image と Buffer A〜D と Cubemap A のパス。
@@ -353,10 +375,11 @@ struct ShaderObjects {
     cubemap: Option<CubemapPass>,
     keyboard: Option<Texture>,
     audio: Option<Texture>,
+    lua: Option<LuaLayer>,
 }
 
 impl ShaderObjects {
-    /// 作ったものをすべて消す。消す順はパス → バッファー → Cubemap A → キーボード → 音。
+    /// 作ったものをすべて消す。消す順はパス → バッファー → Cubemap A → キーボード → 音 → Lua の絵。
     fn delete(self, gl: &glow::Context) {
         self.passes.delete(gl);
         if let Some(set) = self.buffers {
@@ -367,6 +390,9 @@ impl ShaderObjects {
         }
         for t in [self.keyboard, self.audio].into_iter().flatten() {
             texture::delete(gl, t);
+        }
+        if let Some(l) = self.lua {
+            l.delete(gl);
         }
     }
 }
@@ -388,6 +414,8 @@ struct ShaderState {
     keyboard: Option<Texture>,
     /// 音のテクスチャー（この出力のもの、#81）。音を使わない壁紙では None。
     audio: Option<Texture>,
+    /// `@lua` の Lua のスクリプトと、その絵のテクスチャー（この出力のもの、#174）。`@lua` のない壁紙では None。
+    lua: Option<LuaLayer>,
     started: Instant,
     frame: i32,
     /// `iFrameRate` の値。読み直したら `--fps` の値から数え直す（#87）。
@@ -403,6 +431,7 @@ impl ShaderState {
             cubemap: self.cubemap,
             keyboard: self.keyboard,
             audio: self.audio,
+            lua: self.lua,
         }
         .delete(gl);
         self.timer
@@ -423,13 +452,18 @@ impl ShaderState {
     /// 1 フレーム描く。前のフレームまでに測れた GPU 時間が上限を超えていたら、描かずにエラーを返す。
     fn draw(
         &mut self,
-        gl: &glow::Context,
-        resolution: (u32, u32),
-        mouse: [f32; 4],
-        now: Instant,
-        dt: f64,
+        renderer: &mut Renderer,
+        frame: &ShaderFrame,
         stats: &mut OutputStats,
     ) -> Result<(), String> {
+        let ShaderFrame {
+            resolution,
+            screen,
+            mouse,
+            now,
+            dt,
+        } = *frame;
+        let gl = renderer.gl();
         let times = self.timer.as_mut().map(|t| t.poll(gl)).unwrap_or_default();
         stats.gpu(times.as_slice());
         let slow = times.longest().filter(|d| *d > shader::FRAME_GPU_LIMIT);
@@ -453,12 +487,37 @@ impl ShaderState {
         if let Some(set) = &mut self.buffers {
             set.resize(gl, resolution)?;
         }
+        if let Some(layer) = &mut self.lua {
+            layer.resize(gl, resolution)?;
+        }
+        // Lua を動かし、画像をテクスチャーにするのは、GPU 時間を測り始める前に済ませる。
+        let lua = match &self.lua {
+            Some(layer) => {
+                let t0 = Instant::now();
+                let dl = layer.script().frame(dt.min(MAX_LUA_DT))?;
+                stats.lua(t0.elapsed(), dl.quads());
+                renderer.upload_images(&dl, layer.script().images())?;
+                Some((layer, dl))
+            }
+            None => None,
+        };
         if let Some(t) = self.timer.as_mut() {
             t.begin(gl);
         }
+        // Lua の絵は、どのパスからも今のフレームのものを読めるように、最初に描く（#174）。
+        if let Some((layer, dl)) = lua
+            && let Err(e) = layer.draw(renderer, &dl, screen)
+        {
+            if let Some(t) = self.timer.as_mut() {
+                t.end(renderer.gl());
+            }
+            return Err(e);
+        }
+        let gl = renderer.gl();
         let inputs = Inputs {
             keyboard: self.keyboard.as_ref(),
             audio: self.audio.as_ref(),
+            lua: self.lua.as_ref(),
         };
         // A → B → C → D → Cubemap A → Image の順に描く。前に描いたパスは今のフレーム、
         // 自分と後ろのパスは前のフレームの結果を読む（Shadertoy と同じ。Cubemap A は #72 で確かめた）。
@@ -500,8 +559,30 @@ impl ShaderState {
     }
 }
 
+/// シェーダーの壁紙の 1 フレームを描くのに渡す値。
+struct ShaderFrame {
+    /// 描画するバッファーのピクセルサイズ（`iResolution`）。
+    resolution: (u32, u32),
+    /// 出力のピクセルサイズ（`@lua` のスクリプトの `screen.w`・`screen.h`）。
+    screen: (u32, u32),
+    mouse: [f32; 4],
+    now: Instant,
+    /// 前のフレームからの秒数。
+    dt: f64,
+}
+
 /// Lua の `update` に渡す `dt` の上限（秒）。
 const MAX_LUA_DT: f64 = 0.25;
+
+/// Lua の絵のテクスチャーを RGBA16F で作れず、RGBA8 にしたときの警告を出す。`reason` は `KeptFrame::new` の結果。
+fn report_rgba8(name: &str, label: &str, reason: Option<String>) {
+    if let Some(reason) = reason {
+        report(
+            name,
+            format!("{label} uses an RGBA8 texture instead of RGBA16F ({reason})"),
+        );
+    }
+}
 
 /// `@keep` の壁紙のテクスチャーを、描くバッファーの大きさで用意する（#83）。
 /// 大きさが変わったら作り直し（黒から始まる）、`reset` なら黒に戻す。
@@ -523,13 +604,8 @@ fn prepare_kept<'a>(
             k
         }
         None => {
-            let (k, fallback) = KeptFrame::new(gl, size)?;
-            if let Some(reason) = fallback {
-                report(
-                    name,
-                    format!("@keep uses an RGBA8 texture instead of RGBA16F ({reason})"),
-                );
-            }
+            let (k, fallback) = KeptFrame::new(gl, size, Spec::KEEP)?;
+            report_rgba8(name, Spec::KEEP.label, fallback);
             kept.insert(k)
         }
     };
@@ -594,7 +670,14 @@ fn draw_content(
                 w.drag.imouse(w.output_size.1 as f32),
             );
             sh.update_inputs(renderer.gl(), &w.keys, audio);
-            sh.draw(renderer.gl(), w.buffer_size, mouse, now, dt, &mut w.stats)
+            let frame = ShaderFrame {
+                resolution: w.buffer_size,
+                screen: w.output_size,
+                mouse,
+                now,
+                dt,
+            };
+            sh.draw(renderer, &frame, &mut w.stats)
         }
         Some(Content::Lua(script)) if !w.failed => {
             let kept = kept_for_frame(
@@ -713,9 +796,9 @@ fn present(w: &mut Wallpaper, egl: &EglContext, qh: &QueueHandle<App>, frame_fai
 }
 
 impl Wallpaper {
-    /// Lua の壁紙に、このフレームのキー・音・マウスを渡す。
+    /// Lua のスクリプトに、このフレームのキー・音・マウスを渡す。
     fn feed_lua_input(&self, audio: Option<&audio::Frame>) {
-        if let Some(Content::Lua(script)) = &self.content {
+        if let Some(script) = self.content.as_ref().and_then(Content::script) {
             script.set_keys(self.keys.names_down());
             script.set_audio(audio.unwrap_or(&audio::SILENT));
             if let Err(e) = script.set_mouse(&self.mouse) {
@@ -859,6 +942,13 @@ impl<T: GlAssets> AssetCache<T> {
         match &self.current {
             Some((_, r)) => r.clone(),
             None => unreachable!(),
+        }
+    }
+
+    /// 画像を使わなくなったので、今のものを手放す（消すのは `collect`）。
+    fn release(&mut self) {
+        if let Some((_, Ok(old))) = self.current.take() {
+            self.retired.push(old);
         }
     }
 
@@ -1044,8 +1134,9 @@ impl App {
     }
 
     /// シェーダーのファイル（とバッファー・Common のファイル）を読んでコンパイルし、i 番目の出力の壁紙にする。
+    /// `seed` は `@lua` のスクリプトの乱数の種。
     /// 失敗したら、それまでのシェーダーをそのまま残してエラーを返す（Lua の読み直しと同じ）。
-    fn load_shader(&mut self, i: usize) -> Result<(), String> {
+    fn load_shader(&mut self, i: usize, seed: u64) -> Result<(), String> {
         let script = self.source.entry();
         let mut watch = vec![script.to_path_buf()];
         let files = ShaderFiles::read(&self.source, script, &mut watch);
@@ -1082,6 +1173,7 @@ impl App {
             cubemap: None,
             keyboard: None,
             audio: None,
+            lua: None,
         };
         let images = (|| {
             let images = self.channels.get(&files.cache_key(), || {
@@ -1115,6 +1207,35 @@ impl App {
             }
             if files.uses_audio() {
                 made.audio = Some(texture::audio(gl)?);
+            }
+            match &files.lua {
+                Some(file) => {
+                    let w = &self.wallpapers[i];
+                    let key = format!("{}\0{}", file.path.display(), file.src);
+                    let lua_images = self.lua_images.get(&key, || {
+                        Images::load(&self.source, &file.header.images, &file.path)
+                    })?;
+                    let script = Script::with_images(
+                        &file.src,
+                        &file.path.display().to_string(),
+                        &w.name,
+                        seed,
+                        w.output_size,
+                        lua_images,
+                        self.args.memory_limit,
+                    )?;
+                    let (layer, fallback) = LuaLayer::new(
+                        gl,
+                        script,
+                        file.header.keep,
+                        files.mipmapped_lua(),
+                        w.buffer_size,
+                    )?;
+                    report_rgba8(&w.name, "@lua", fallback);
+                    made.lua = Some(layer);
+                }
+                // 読み直して `@lua` を消したら、その画像は要らない。
+                None => self.lua_images.release(),
             }
             Ok(images)
         })();
@@ -1160,6 +1281,7 @@ impl App {
             timer,
             keyboard: made.keyboard,
             audio: made.audio,
+            lua: made.lua,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(self.args.fps),
@@ -1173,7 +1295,7 @@ impl App {
         // 展開した量とデコードした画素は、出力 1 つの読み込みごとに数える（#121）。
         self.source.begin_load();
         if self.is_shader() {
-            return self.load_shader(i);
+            return self.load_shader(i, seed);
         }
         let path = &self.source.entry().to_path_buf();
         let src = self.source.read_to_string(path)?;
@@ -1267,21 +1389,25 @@ impl App {
     /// 壁紙がキーボードを使うか。シェーダーは `@iChannelN keyboard` の指定があるとき、Lua は
     /// `keyboard.down` を一度でも呼んだとき（#69）。
     fn wants_keyboard(&self) -> bool {
-        self.wallpapers.iter().any(|w| match &w.content {
-            Some(Content::Shader(sh)) => sh.keyboard.is_some(),
-            Some(Content::Lua(script)) => script.uses_keyboard(),
-            None => false,
-        })
+        self.wallpapers
+            .iter()
+            .filter_map(|w| w.content.as_ref())
+            .any(|c| {
+                matches!(c, Content::Shader(sh) if sh.keyboard.is_some())
+                    || c.script().is_some_and(Script::uses_keyboard)
+            })
     }
 
     /// 壁紙が音を使うか。シェーダーは `@iChannelN audio` の指定があるとき、Lua は `audio.spectrum`・
     /// `audio.wave` を一度でも呼んだとき（#81）。
     fn wants_audio(&self) -> bool {
-        self.wallpapers.iter().any(|w| match &w.content {
-            Some(Content::Shader(sh)) => sh.audio.is_some(),
-            Some(Content::Lua(script)) => script.uses_audio(),
-            None => false,
-        })
+        self.wallpapers
+            .iter()
+            .filter_map(|w| w.content.as_ref())
+            .any(|c| {
+                matches!(c, Content::Shader(sh) if sh.audio.is_some())
+                    || c.script().is_some_and(Script::uses_audio)
+            })
     }
 
     /// 音を使う壁紙があれば取り込み、なくなったら止める。
@@ -1393,12 +1519,13 @@ impl App {
             .wallpapers
             .iter_mut()
             .map(|w| {
+                if let Some(script) = w.content.as_ref().and_then(Content::script) {
+                    *lua_bytes.get_or_insert(0) += script.used_memory();
+                }
                 let kind = match &w.content {
+                    Some(Content::Shader(sh)) if sh.lua.is_some() => perf::Kind::ShaderWithLua,
                     Some(Content::Shader(_)) => perf::Kind::Shader,
-                    Some(Content::Lua(script)) => {
-                        *lua_bytes.get_or_insert(0) += script.used_memory();
-                        perf::Kind::Lua
-                    }
+                    Some(Content::Lua(_)) => perf::Kind::Lua,
                     None if shader_file => perf::Kind::Shader,
                     None => perf::Kind::Lua,
                 };
@@ -1655,7 +1782,7 @@ impl App {
         // 設定が変わったらすぐに描き直す。
         w.frame_pending = false;
         w.next_due = Instant::now();
-        if let Some(Content::Lua(script)) = &w.content
+        if let Some(script) = w.content.as_ref().and_then(Content::script)
             && let Err(e) = script.set_screen(w.output_size)
         {
             report(&w.name, e);
@@ -1780,7 +1907,8 @@ impl PointerHandler for App {
             let y = (event.position.1 * scale) as f32;
             w.drag.apply(&event.kind, x, y);
             let click = pointer::apply_to_lua_mouse(&mut w.mouse, &w.drag, &event.kind, x, y);
-            if let (Some(ev), Some(Content::Lua(script))) = (click, &w.content) {
+            if let (Some(ev), Some(script)) = (click, w.content.as_ref().and_then(Content::script))
+            {
                 if w.failed {
                     continue;
                 }
@@ -1958,6 +2086,18 @@ mod tests {
     }
 }
 
+/// `ShaderState::draw` に渡す、マウスを押していない最初のフレーム。
+#[cfg(test)]
+fn test_frame(size: (u32, u32)) -> ShaderFrame {
+    ShaderFrame {
+        resolution: size,
+        screen: size,
+        mouse: [0.0; 4],
+        now: Instant::now(),
+        dt: 0.0,
+    }
+}
+
 #[cfg(test)]
 mod cubemap_tests {
     use super::*;
@@ -2017,6 +2157,7 @@ void mainImage(out vec4 c, in vec2 p) {
     /// `ShaderState::draw`）で描き、`out_size` の Image の結果を読み出す。`frames` はフレームごとの出力のサイズ。
     fn draw_frames(
         gl: &glow::Context,
+        renderer: &mut Renderer,
         dir: &std::path::Path,
         face: u32,
         frames: &[(u32, u32)],
@@ -2046,6 +2187,7 @@ void mainImage(out vec4 c, in vec2 p) {
             timer: None,
             keyboard: None,
             audio: None,
+            lua: None,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(60.0),
@@ -2059,7 +2201,7 @@ void mainImage(out vec4 c, in vec2 p) {
                 unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
             for size in frames {
                 state
-                    .draw(gl, *size, [0.0; 4], Instant::now(), 0.0, &mut stats)
+                    .draw(renderer, &test_frame(*size), &mut stats)
                     .unwrap();
             }
         });
@@ -2088,14 +2230,21 @@ void mainImage(out vec4 c, in vec2 p) {
     /// 出力のサイズが変わっても、Cubemap A の中身は残る。
     #[test]
     fn cubemap_pass_matches_shadertoy() {
-        let Some((_egl, gl)) = crate::gpu_test::context() else {
+        let Some((egl, gl)) = crate::gpu_test::context() else {
             eprintln!("skipped: no surfaceless EGL display");
             return;
         };
         let dir = write_files("cubepass", IMAGE);
         // 出力は正方形でなく、縦は面のサイズの半分より小さくする（iResolution と viewport の取り違えを
         // 見つけるため）。3 フレーム目でサイズを変える。
-        let out = draw_frames(&gl, &dir, 16, &[(40, 4), (40, 4), (32, 4)], (40, 4));
+        let out = draw_frames(
+            &gl,
+            &mut crate::gpu_test::renderer(&egl),
+            &dir,
+            16,
+            &[(40, 4), (40, 4), (32, 4)],
+            (40, 4),
+        );
         for (x, d) in DIRS.iter().enumerate() {
             let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             let got = px(&out, x).map(|v| v as f32 / 255.0 * 2.0 - 1.0);
@@ -2119,7 +2268,7 @@ void mainImage(out vec4 c, in vec2 p) {
     /// 面のサイズ 1024 で `filter=mipmap` で読むと、描くたびにミップマップを作る。
     #[test]
     fn mipmapped_cubemap_pass_at_full_size() {
-        let Some((_egl, gl)) = crate::gpu_test::context() else {
+        let Some((egl, gl)) = crate::gpu_test::context() else {
             eprintln!("skipped: no surfaceless EGL display");
             return;
         };
@@ -2135,7 +2284,14 @@ void mainImage(out vec4 c, in vec2 p) {
             );
         let dir = write_files("cubepass-mip", &image);
         let face = crate::cubemap_pass::FACE_SIZE;
-        let out = draw_frames(&gl, &dir, face, &[(40, 4); 2], (40, 4));
+        let out = draw_frames(
+            &gl,
+            &mut crate::gpu_test::renderer(&egl),
+            &dir,
+            face,
+            &[(40, 4); 2],
+            (40, 4),
+        );
         // (+X, -X, +Y, -Y, +Z, -Z) の面の向きの成分。+Y の面は、中心に iResolution などを書いていて
         // 平均が rayDir にならないので確かめない。
         for (x, (axis, sign)) in [
@@ -2195,11 +2351,12 @@ void mainImage(out vec4 c, in vec2 p) {
     /// `@iChannelN audio` のチャンネルで、Image と Buffer A が音のテクスチャーを読める。512×2・R8・linear。
     #[test]
     fn shader_reads_audio_texture() {
-        let Some((_egl, gl)) = crate::gpu_test::context() else {
+        let Some((egl, gl)) = crate::gpu_test::context() else {
             eprintln!("skipped: no surfaceless EGL display");
             return;
         };
         let gl = &gl;
+        let mut renderer = crate::gpu_test::renderer(&egl);
         let dir = std::env::temp_dir().join(format!("moonshade-audio-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2233,6 +2390,7 @@ void mainImage(out vec4 c, in vec2 p) {
             timer: None,
             keyboard: None,
             audio: Some(tex),
+            lua: None,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(60.0),
@@ -2242,7 +2400,7 @@ void mainImage(out vec4 c, in vec2 p) {
             state.image_target =
                 unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
             state
-                .draw(gl, size, [0.0; 4], Instant::now(), 0.0, &mut stats)
+                .draw(&mut renderer, &test_frame(size), &mut stats)
                 .unwrap();
         });
         assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
@@ -2332,5 +2490,344 @@ mod kept_tests {
 
         kept.take().unwrap().delete(&gl);
         assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+    }
+}
+
+/// GLSL の壁紙の `@lua`（#174）を、アプリと同じ経路（ファイルの読み取り → コンパイル → `ShaderState::draw`）で描く。
+#[cfg(test)]
+mod lua_layer_tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (64, 48);
+
+    /// `files` を書いた一時ディレクトリの壁紙。
+    struct Wall {
+        dir: PathBuf,
+        gl: glow::Context,
+        renderer: Renderer,
+        state: Option<ShaderState>,
+        // コンテキストを使い終わるまで持っておく。
+        _egl: khronos_egl::Instance<khronos_egl::Static>,
+    }
+
+    impl Wall {
+        /// GPU を使えなければ None。
+        fn new(name: &str, files: &[(&str, &[u8])], screen: (u32, u32)) -> Option<Self> {
+            let Some((egl, gl)) = crate::gpu_test::context() else {
+                eprintln!("skipped: no surfaceless EGL display");
+                return None;
+            };
+            let dir = std::env::temp_dir().join(format!("moonshade-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (n, data) in files {
+                std::fs::write(dir.join(n), data).unwrap();
+            }
+            let source = Source::open(&dir.join("main.glsl")).unwrap();
+            let files = ShaderFiles::read(&source, source.entry(), &mut vec![]).unwrap();
+            let float_linear = buffers::check_support(&gl).unwrap();
+            let lua = files.lua.as_ref().unwrap();
+            let images = Images::load(&source, &lua.header.images, &lua.path).unwrap();
+            let script = Script::with_images(
+                &lua.src,
+                "petals.lua",
+                "TEST-1",
+                1,
+                screen,
+                Rc::new(images),
+                None,
+            )
+            .unwrap();
+            let (layer, _) =
+                LuaLayer::new(&gl, script, lua.header.keep, files.mipmapped_lua(), SIZE).unwrap();
+            let state = ShaderState {
+                passes: Passes::compile(&gl, &files).unwrap(),
+                images: Rc::new(ShaderImages::load(&gl, &source, &files).unwrap()),
+                buffers: files.has_buffers().then(|| {
+                    let declared = files.buffers.each_ref().map(Option::is_some);
+                    let mipmap = files.mipmapped_buffers();
+                    BufferSet::new(&gl, SIZE, declared, mipmap, float_linear).unwrap()
+                }),
+                cubemap: files
+                    .cubemap
+                    .is_some()
+                    .then(|| CubemapPass::new(&gl, 16, files.mipmapped_cubemap()).unwrap()),
+                image_target: None,
+                timer: None,
+                keyboard: None,
+                audio: None,
+                lua: Some(layer),
+                started: Instant::now(),
+                frame: 0,
+                frame_rate: shader::FrameRate::new(60.0),
+            };
+            Some(Self {
+                dir,
+                renderer: crate::gpu_test::renderer(&egl),
+                gl,
+                state: Some(state),
+                _egl: egl,
+            })
+        }
+
+        /// `sizes` の大きさで 1 フレームずつ描き、最後のフレームを左上を原点とした RGBA で返す。
+        fn draw(
+            &mut self,
+            sizes: &[(u32, u32)],
+            screen: (u32, u32),
+        ) -> Result<Vec<[u8; 4]>, String> {
+            let state = self.state.as_mut().unwrap();
+            let gl = &self.gl;
+            let size = *sizes.last().unwrap();
+            let mut result = Ok(());
+            let out = crate::gpu_test::render(gl, size, || {
+                let target =
+                    unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
+                state.image_target = target;
+                for s in sizes {
+                    // アプリでは画面（0）に描く。どのパスも、描き終えると 0 か元の framebuffer に戻す。
+                    unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, target) };
+                    let frame = ShaderFrame {
+                        screen,
+                        ..test_frame(*s)
+                    };
+                    result = state.draw(&mut self.renderer, &frame, &mut OutputStats::default());
+                    if result.is_err() {
+                        let now =
+                            unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
+                        assert_eq!(
+                            now, target,
+                            "エラーのときも、つないである framebuffer を変えない"
+                        );
+                        break;
+                    }
+                }
+            });
+            result?;
+            let px = out.as_chunks::<4>().0;
+            Ok(px
+                .chunks(size.0 as usize)
+                .rev()
+                .flatten()
+                .copied()
+                .collect())
+        }
+    }
+
+    impl Drop for Wall {
+        fn drop(&mut self) {
+            if let Some(s) = self.state.take() {
+                s.delete(&self.gl);
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn at(img: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
+        img[(y * SIZE.0 + x) as usize]
+    }
+
+    /// Lua の絵を、(0.2, 0.4, 0.6) の背景に重ねる。
+    const OVER: &str = "// @lua petals.lua
+// @iChannel0 lua
+void mainImage(out vec4 c, in vec2 p) {
+    vec4 l = texture(iChannel0, p / iResolution.xy);
+    c = vec4(l.rgb + vec3(0.2, 0.4, 0.6) * (1.0 - l.a), 1.0);
+}
+";
+
+    /// 半分透明な画素を含む、2×2 の PNG。
+    fn png() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, 2, 2);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header()
+            .unwrap()
+            .write_image_data(&[
+                255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 255, 255, 255, 0,
+            ])
+            .unwrap();
+        out
+    }
+
+    /// 半透明の重なり・アンチエイリアスの縁・グラデーション・加算・画像のどれも、背景の上に直接描いた
+    /// ときと同じ色に合成できる。
+    #[test]
+    fn composites_like_drawing_on_the_background() {
+        const SHAPES: &str = "
+  color(1, 0.2, 0.1, 0.5) circle(20, 16, 11.3)
+  color(0.1, 0.9, 0.3, 0.7) rect(18, 10, 20, 12, 0.4)
+  color(0.9, 0.9, 0.1, 0.25) line(2, 44, 60, 30, 3)
+  color(1, 1, 1, 0.9) gradient(40, 0, 60, 0, 0, 0, 1, 0) rect(40, 2, 20, 20)
+  color(1, 1, 1, 0.8) image('p', 6, 26, 14, 14, 0.3)
+  blend('add') color(0.3, 0.2, 0.1, 0.5) circle(28, 24, 14)
+  image('p', 40, 26, 14, 14)
+  blend('alpha') color(0.2, 0.2, 0.9, 0.4) circle(34, 30, 9)
+";
+        let lua = format!("-- @image p p.png\nfunction draw() {SHAPES} end");
+        let files: [(&str, &[u8]); 3] = [
+            ("main.glsl", OVER.as_bytes()),
+            ("petals.lua", lua.as_bytes()),
+            ("p.png", &png()),
+        ];
+        let Some(mut wall) = Wall::new("lua-over", &files, SIZE) else {
+            return;
+        };
+        let got = wall.draw(&[SIZE], SIZE).unwrap();
+
+        // 同じ図形を、Lua の壁紙として背景の上に直接描く。
+        let src = format!("function draw() clear(0.2, 0.4, 0.6) {SHAPES} end");
+        let spec = &directive::parse(&lua, Syntax::Lua).unwrap().images;
+        let path = wall.dir.join("petals.lua");
+        let images = Images::load(&Source::disk(), spec, &path).unwrap();
+        let s = Script::with_images(&src, "t", "A", 1, SIZE, Rc::new(images), None).unwrap();
+        let renderer = &mut wall.renderer;
+        let out = crate::gpu_test::render(&wall.gl, SIZE, || {
+            renderer.begin(SIZE, SIZE);
+            let dl = s.frame(0.0).unwrap();
+            renderer.submit(&dl, s.images(), None).unwrap();
+        });
+        let want: Vec<_> = out
+            .as_chunks::<4>()
+            .0
+            .chunks(SIZE.0 as usize)
+            .rev()
+            .flatten()
+            .copied()
+            .collect();
+        let mut worst = 0;
+        for (g, w) in got.iter().zip(&want) {
+            for c in 0..4 {
+                worst = worst.max(g[c].abs_diff(w[c]));
+            }
+        }
+        // 直接描く方は図形を重ねるたびに 8 ビットに丸めるので、数段ずれる。
+        eprintln!("max difference {worst}");
+        assert!(worst <= 3, "max difference {worst}");
+        assert!(got.iter().filter(|p| **p != [51, 102, 153, 255]).count() > 1000);
+    }
+
+    /// 上下の向き・`iChannelResolution`・`--scale`（`screen` は出力のピクセル）・`clear`。
+    #[test]
+    fn position_size_and_clear() {
+        let main = "// @lua petals.lua
+// @iChannel1 lua filter=nearest
+void mainImage(out vec4 c, in vec2 p) {
+    vec4 l = texelFetch(iChannel1, ivec2(p), 0);
+    c = p.y < 1.0 ? vec4(iChannelResolution[1].xy / 255.0, l.a, 1.0) : vec4(l.rgb, 1.0);
+}
+";
+        // 出力のピクセルは描画するバッファーの 2 倍。右上の 1/4 を塗る。
+        let lua = "function draw() clear(0, 0, 1) color(1, 0, 0) \
+                   rect(screen.w / 2, 0, screen.w / 2, screen.h / 2) end";
+        let screen = (SIZE.0 * 2, SIZE.1 * 2);
+        let files: [(&str, &[u8]); 2] = [
+            ("main.glsl", main.as_bytes()),
+            ("petals.lua", lua.as_bytes()),
+        ];
+        let Some(mut wall) = Wall::new("lua-pos", &files, screen) else {
+            return;
+        };
+        let img = wall.draw(&[SIZE], screen).unwrap();
+        assert_eq!(at(&img, 40, 4), [255, 0, 0, 255]);
+        assert_eq!(at(&img, 4, 4), [0, 0, 255, 255]);
+        assert_eq!(at(&img, 40, 40), [0, 0, 255, 255]);
+        // clear を呼ぶと不透明になる。
+        assert_eq!(at(&img, 0, SIZE.1 - 1), [64, 48, 255, 255]);
+        // 大きさが変わっても、新しい大きさで描く。
+        let img = wall.draw(&[SIZE, (32, 24), SIZE], screen).unwrap();
+        assert_eq!(at(&img, 40, 4), [255, 0, 0, 255]);
+        assert_eq!(at(&img, 0, SIZE.1 - 1), [64, 48, 255, 255]);
+    }
+
+    /// `@lua` を最初に描くので、Buffer A・Cubemap A・Image のどれからも今のフレームの絵を読める。
+    /// `filter=mipmap` なら、描くたびにミップマップを作る。
+    #[test]
+    fn every_pass_reads_the_same_frame() {
+        // n フレーム目は、赤が n * 40/255 の全面と、左半分に緑。
+        let lua = "local n = 0 function draw() n = n + 1 color(n * 40 / 255, 0, 0) \
+                   rect(0, 0, screen.w, screen.h) blend('add') color(0, 1, 0) \
+                   rect(0, 0, screen.w / 2, screen.h) end";
+        let files: [(&str, &[u8]); 4] = [
+            ("petals.lua", lua.as_bytes()),
+            (
+                "main.glsl",
+                b"// @lua petals.lua
+// @bufferA a.glsl
+// @cubemapA cube.glsl
+// @iChannel0 lua filter=mipmap
+// @iChannel1 bufferA
+// @iChannel2 cubemapA
+void mainImage(out vec4 c, in vec2 p) {
+    vec4 mean = textureLod(iChannel0, vec2(0.5), 20.0);
+    c = vec4(mean.r, texelFetch(iChannel1, ivec2(0), 0).r, texture(iChannel2, vec3(1.0, 0.0, 0.0)).r, 1.0);
+    if (p.x < 1.0) c = vec4(mean.g);
+}
+",
+            ),
+            (
+                "a.glsl",
+                b"// @iChannel3 lua
+void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel3, vec2(0.9)); }
+",
+            ),
+            (
+                "cube.glsl",
+                b"// @iChannel0 lua
+void mainCubemap(out vec4 c, in vec2 p, in vec3 o, in vec3 d) { c = texture(iChannel0, vec2(0.9)); }
+",
+            ),
+        ];
+        let Some(mut wall) = Wall::new("lua-passes", &files, SIZE) else {
+            return;
+        };
+        for n in 1..=3 {
+            let img = wall.draw(&[SIZE], SIZE).unwrap();
+            assert_eq!(at(&img, 8, 8), [40 * n, 40 * n, 40 * n, 255], "frame {n}");
+            assert!(at(&img, 0, 0)[0].abs_diff(128) <= 1, "{:?}", at(&img, 0, 0));
+        }
+    }
+
+    /// `@keep` は前の絵の上に描き、書かなければ毎フレーム透明から描く。大きさが変わると透明に戻る。
+    #[test]
+    fn keep_accumulates_on_transparent() {
+        const DOTS: &str = "local n = 0 function draw() rect(n * 16, 0, 16, 16) n = n + 1 end";
+        const BG: [u8; 4] = [51, 102, 153, 255];
+        const DOT: [u8; 4] = [255; 4];
+        for (keep, first) in [("-- @keep\n", DOT), ("", BG)] {
+            let lua = format!("{keep}{DOTS}");
+            let files: [(&str, &[u8]); 2] = [
+                ("main.glsl", OVER.as_bytes()),
+                ("petals.lua", lua.as_bytes()),
+            ];
+            let Some(mut wall) = Wall::new("lua-keep", &files, SIZE) else {
+                return;
+            };
+            let img = wall.draw(&[SIZE, SIZE], SIZE).unwrap();
+            assert_eq!(at(&img, 8, 8), first, "{keep:?}");
+            assert_eq!(at(&img, 24, 8), DOT);
+            assert_eq!(at(&img, 40, 8), BG);
+            let img = wall.draw(&[(32, 24), SIZE], SIZE).unwrap();
+            assert_eq!(at(&img, 8, 8), BG);
+            assert_eq!(at(&img, 56, 8), DOT);
+        }
+    }
+
+    /// Lua のエラーは壁紙のエラーになり、Lua のファイルと行を示す。
+    #[test]
+    fn lua_errors_stop_the_wallpaper() {
+        let lua =
+            "local n = 0\nfunction draw()\n  n = n + 1\n  if n == 2 then error('boom') end\nend";
+        let files: [(&str, &[u8]); 2] = [
+            ("main.glsl", OVER.as_bytes()),
+            ("petals.lua", lua.as_bytes()),
+        ];
+        let Some(mut wall) = Wall::new("lua-error", &files, SIZE) else {
+            return;
+        };
+        wall.draw(&[SIZE], SIZE).unwrap();
+        let e = wall.draw(&[SIZE], SIZE).unwrap_err();
+        assert!(e.contains("petals.lua:4: boom"), "{e}");
     }
 }

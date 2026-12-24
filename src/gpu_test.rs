@@ -49,6 +49,17 @@ pub fn context() -> Option<(egl::Instance<egl::Static>, glow::Context)> {
     Some((egl, gl))
 }
 
+/// `context` で current にしたコンテキストで描く `Renderer`。
+pub fn renderer(egl: &egl::Instance<egl::Static>) -> crate::render::Renderer {
+    let gl = unsafe {
+        glow::Context::from_loader_function(|s| {
+            egl.get_proc_address(s)
+                .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
+        })
+    };
+    crate::render::Renderer::from_gl(gl).unwrap()
+}
+
 /// 左右・上下が非対称な正距円筒図法の画像（RGBA8、上の行から）。
 /// r: 左端 0 → 右端 255（経度）、g: 上端 255 → 下端 0（緯度）、b: 経度で 2 周する波（継ぎ目でつながる）。
 pub fn panorama(w: u32, h: u32) -> Vec<u8> {

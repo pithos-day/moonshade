@@ -496,6 +496,8 @@ pub struct Renderer {
     layout: Layout,
     blend: Blend,
     texture: Option<glow::Texture>,
+    /// 透明から描く絵に描いている（`submit_layer`）。ブレンドでアルファも残す。
+    transparent: bool,
 }
 
 /// 頂点の属性（場所の番号, 要素数, 型, 正規化するか, 先頭からのバイト数）。
@@ -613,6 +615,7 @@ impl Renderer {
                 layout: Layout::Shapes,
                 blend: Blend::Alpha,
                 texture: None,
+                transparent: false,
             })
         }
     }
@@ -628,9 +631,15 @@ impl Renderer {
                 Blend::Alpha => glow::ONE_MINUS_SRC_ALPHA,
                 Blend::Add => glow::ONE,
             };
-            // フレームバッファーのアルファは 1 のまま保つ。アルファが減ると、コンポジターが
-            // その部分を半透明として扱い、背面が透けてしまう。
-            self.gl.blend_func_separate(src, dst, glow::ZERO, glow::ONE);
+            let (src_alpha, dst_alpha) = match self.blend {
+                // 透明から描く絵（`submit_layer`）では、重ねた図形の分だけ不透明にする。
+                Blend::Alpha if self.transparent => (glow::ONE, glow::ONE_MINUS_SRC_ALPHA),
+                // 画面のアルファは 1 のまま保つ。アルファが減ると、コンポジターがその部分を半透明として
+                // 扱い、背面が透けてしまう。透明から描く絵でも、加算は背景を隠さずに光を足すだけなので、
+                // アルファを変えない（背景の上に直接描いたときと同じ色に合成できる）。
+                _ => (glow::ZERO, glow::ONE),
+            };
+            self.gl.blend_func_separate(src, dst, src_alpha, dst_alpha);
         }
     }
 
@@ -681,6 +690,7 @@ impl Renderer {
         self.layout = Layout::Shapes;
         self.blend = Blend::Alpha;
         self.texture = None;
+        self.transparent = false;
         self.apply_blend();
     }
 
@@ -704,7 +714,7 @@ impl Renderer {
         kept: Option<&KeptFrame>,
     ) -> Result<(), String> {
         let Some(k) = kept else {
-            return self.draw_list(dl, images, true);
+            return self.draw_list(dl, images, Some([0.0, 0.0, 0.0, 1.0]));
         };
         let (w, h) = (k.size().0 as i32, k.size().1 as i32);
         unsafe {
@@ -713,7 +723,7 @@ impl Renderer {
                 .get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
             self.gl
                 .bind_framebuffer(glow::FRAMEBUFFER, Some(k.framebuffer()));
-            let r = self.draw_list(dl, images, false);
+            let r = self.draw_list(dl, images, None);
             // エラーのときも、つなぎ直してから返す（呼んだ側が画面を黒で塗るため）。
             self.gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, screen);
             if r.is_ok() {
@@ -735,21 +745,60 @@ impl Renderer {
         }
     }
 
-    /// 描画命令を、いまつないである framebuffer に描く。`clear` を呼ばなかったフレームは、
-    /// `clear_black` なら黒で塗ってから、そうでなければ塗らずに描く。
-    fn draw_list(
+    /// 描画命令を、GLSL の壁紙に渡す `target` に描く（`@lua`、#174）。色にアルファを掛けた形で残る。
+    /// `clear` を呼ばなかったフレームは、`keep` なら前のフレームの絵の上に、そうでなければ透明から描く。
+    /// 描き終えると、いまつないである framebuffer に戻す。
+    pub fn submit_layer(
         &mut self,
         dl: &crate::script::DrawList,
         images: &crate::lua_images::Images,
-        clear_black: bool,
+        target: &KeptFrame,
+        keep: bool,
+    ) -> Result<(), String> {
+        self.transparent = true;
+        self.apply_blend();
+        let r = unsafe {
+            let screen = self
+                .gl
+                .get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer()));
+            let r = self.draw_list(dl, images, (!keep).then_some([0.0; 4]));
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
+            r
+        };
+        self.transparent = false;
+        self.apply_blend();
+        r
+    }
+
+    /// 描画命令が画像を使っていて、まだテクスチャーにしていなければ作る。
+    pub fn upload_images(
+        &self,
+        dl: &crate::script::DrawList,
+        images: &crate::lua_images::Images,
     ) -> Result<(), String> {
         if dl.segments.iter().any(|s| s.kind != Kind::Shapes) {
             images.upload(&self.gl)?;
         }
-        match dl.clear {
-            Some([r, g, b]) => self.clear(r, g, b),
-            None if clear_black => self.clear(0.0, 0.0, 0.0),
-            None => {}
+        Ok(())
+    }
+
+    /// 描画命令を、いまつないである framebuffer に描く。`clear` を呼ばなかったフレームは、
+    /// `background` があればその色で塗ってから、なければ塗らずに描く。
+    fn draw_list(
+        &mut self,
+        dl: &crate::script::DrawList,
+        images: &crate::lua_images::Images,
+        background: Option<[f32; 4]>,
+    ) -> Result<(), String> {
+        self.upload_images(dl, images)?;
+        let clear = dl.clear.map(|[r, g, b]| [r, g, b, 1.0]).or(background);
+        if let Some([r, g, b, a]) = clear {
+            unsafe {
+                self.gl.clear_color(r, g, b, a);
+                self.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
         }
         for s in &dl.segments {
             match s.kind {

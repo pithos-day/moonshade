@@ -862,6 +862,26 @@ out vec4 moonshade_FragColor;
                         .unwrap_or_else(|e| panic!("{}: {e}", pass.path.display()));
                 }
             }
+            // `@lua` のファイル（#174）は、1 フレーム動かす。
+            if let Some(lua) = &files.lua {
+                let name = lua.path.display().to_string();
+                let images =
+                    crate::lua_images::Images::load(&source, &lua.header.images, &lua.path)
+                        .unwrap_or_else(|e| panic!("{e}"));
+                let script = crate::script::Script::with_images(
+                    &lua.src,
+                    &name,
+                    "A",
+                    1,
+                    (1920, 1080),
+                    std::rc::Rc::new(images),
+                    Some(crate::cli::DEFAULT_MEMORY_LIMIT),
+                )
+                .unwrap_or_else(|e| panic!("{e}"));
+                if let Err(e) = script.frame(1.0 / 60.0) {
+                    panic!("{e}");
+                }
+            }
         }
     }
 

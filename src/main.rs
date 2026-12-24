@@ -16,6 +16,7 @@ mod image;
 mod kept_frame;
 mod keyboard;
 mod lua_images;
+mod lua_layer;
 mod lua_noise;
 mod multipass;
 mod noise;

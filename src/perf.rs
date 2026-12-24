@@ -81,6 +81,19 @@ impl OutputStats {
 pub enum Kind {
     Lua,
     Shader,
+    /// `@lua` のある GLSL の壁紙（#174）。Lua とシェーダーの両方の欄を出す。
+    ShaderWithLua,
+}
+
+impl Kind {
+    fn has_lua(self) -> bool {
+        self != Kind::Shader
+    }
+
+    /// GPU 時間の制限があるか。
+    fn limits_gpu(self) -> bool {
+        self != Kind::Lua
+    }
 }
 
 /// 制限の値。割合の計算に使う。
@@ -110,7 +123,7 @@ pub struct ProcessRow {
     /// GPU のエンジンごとの使用率（%）。エンジンの名前の順。DRM の fdinfo から取れなければ None。
     pub gpu_engines: Option<Vec<(String, f64)>>,
     pub rss_bytes: Option<u64>,
-    /// Lua の壁紙がなければ None。
+    /// Lua を使う壁紙がなければ None。
     pub lua_bytes: Option<usize>,
 }
 
@@ -190,7 +203,7 @@ pub fn format_tty(
         }
         let _ = write!(l, "{:>6.1}/{target} fps", r.fps);
         let s = &r.stats;
-        if r.kind == Kind::Lua {
+        if r.kind.has_lua() {
             match s.lua.avg() {
                 Some(avg) => {
                     let _ = write!(
@@ -212,12 +225,12 @@ pub fn format_tty(
                 ms(avg),
                 ms(s.gpu.max)
             );
-            if r.kind == Kind::Shader {
+            if r.kind.limits_gpu() {
                 let _ = write!(l, ", {:>3.0}%", percent(s.gpu.max, limits.shader_gpu));
             }
             l.push(')');
         }
-        if r.kind == Kind::Lua && s.frames > 0 {
+        if r.kind.has_lua() && s.frames > 0 {
             let _ = write!(
                 l,
                 "  quads {:>9} ({:>3.0}%)",
@@ -268,7 +281,7 @@ pub fn format_logfmt(
         }
         parts.push(format!("fps={:.1}/{target}", r.fps));
         let s = &r.stats;
-        if r.kind == Kind::Lua
+        if r.kind.has_lua()
             && let Some(avg) = s.lua.avg()
         {
             parts.push(format!("lua_avg={:.2}ms", ms(avg)));
@@ -278,14 +291,14 @@ pub fn format_logfmt(
         if let Some(avg) = s.gpu.avg() {
             parts.push(format!("gpu_avg={:.2}ms", ms(avg)));
             parts.push(format!("gpu_max={:.2}ms", ms(s.gpu.max)));
-            if r.kind == Kind::Shader {
+            if r.kind.limits_gpu() {
                 parts.push(format!(
                     "gpu_limit={:.0}%",
                     percent(s.gpu.max, limits.shader_gpu)
                 ));
             }
         }
-        if r.kind == Kind::Lua && s.frames > 0 {
+        if r.kind.has_lua() && s.frames > 0 {
             parts.push(format!("quads={}", s.quads));
             parts.push(format!(
                 "quads_limit={:.0}%",
@@ -453,6 +466,22 @@ mod tests {
                 "DP-1     1.0/59.5 fps  gpu  25.00 ms (max  25.00 ms,  10%)",
                 "cpu  12%  rss   48.2 MiB",
             ]
+        );
+    }
+
+    /// `@lua` のある GLSL の壁紙は、Lua とシェーダーの両方の欄と、どちらの制限の % も出す（#174）。
+    #[test]
+    fn shader_with_lua_shows_both() {
+        let mut s = lua_stats();
+        let rows = [row("DP-1", Kind::ShaderWithLua, &mut s)];
+        assert_eq!(
+            format_tty(&rows, &PROCESS, 60.0, &LIMITS)[0],
+            "DP-1     3.0/60 fps  lua   3.00 ms (max   4.00 ms,   2%)  gpu   1.50 ms (max   2.00 ms,   1%)  quads    12,345 (  1%)"
+        );
+        assert_eq!(
+            format_logfmt(&rows, &PROCESS, 60.0, &LIMITS),
+            "out=DP-1 fps=3.0/60 lua_avg=3.00ms lua_max=4.00ms lua_limit=2% gpu_avg=1.50ms gpu_max=2.00ms \
+             gpu_limit=1% quads=12345 quads_limit=1% cpu=12% rss=48.2MiB lua_mem=2.1MiB"
         );
     }
 
