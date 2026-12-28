@@ -56,10 +56,14 @@ local MIN_EDGE = 1e-4
 local PI = 3.14159265358979
 
 -- 図形の種類（render.rs の KIND_*）。
-local CAPSULE, BOX, ELLIPSE, ARC, POLYGON, RADIAL, TRANSFORMED = 0, 1, 2, 3, 4, 16, 32
+local CAPSULE, BOX, ELLIPSE, ARC, POLYGON, RADIAL, TRANSFORMED, ADD = 0, 1, 2, 3, 4, 16, 32, 64
 
 -- polygon の頂点の数の上限。
 local MAX_VERTICES = 1024
+
+-- 混ぜ方は図形の頂点に持たせるので、blend を切り替えても、書き込み済みの図形を渡さない（#184）。
+local kadd = 0 -- 図形の種類に足す値。混ぜ方が add なら ADD
+local bmode, rmode = "alpha", "alpha" -- 今の混ぜ方と、Rust に伝えてある混ぜ方（画像だけが使う）
 
 local ni = 0 -- 書き込み済みの画像の頂点数
 local cur = -1 -- 書き込み済みの画像の番号
@@ -159,6 +163,7 @@ local function putraw(px, py, lx, ly, sx, sy, k, e)
   local v = s.buf[i]
   v.px, v.py, v.lx, v.ly, v.sx, v.sy, v.e = px, py, lx, ly, sx, sy, e
   v.c = cpk
+  k = k + kadd
   if gmode == 0 then
     v.k, v.gx, v.gy, v.c2 = k, 0, 0, cpk
   else
@@ -579,6 +584,12 @@ end
 
 -- 画像の頂点を書く前に、順番を保つために渡すものを渡し、空きを作る。
 local function reserve_image(i)
+  -- 混ぜ方が変わっていたら、前の混ぜ方の画像を渡してから切り替える。
+  if bmode ~= rmode then
+    flush()
+    rust_blend(bmode)
+    rmode = bmode
+  end
   if shapes.n > 0 then
     flush()
   elseif i ~= cur then
@@ -662,9 +673,15 @@ end
 
 function api.blend(mode, ...)
   if select("#", ...) > 0 then too_many("blend", 1, ...) end
-  -- 切り替える前に、それまでの図形と画像を前のモードの区間として渡す。
-  flush()
-  rust_blend(mode)
+  -- 画像の混ぜ方は、次に画像を書くときに Rust へ伝える（reserve_image）。
+  if mode == "alpha" then
+    kadd = 0
+  elseif mode == "add" then
+    kadd = ADD
+  else
+    rust_blend(mode) -- 引数の誤りとしてエラーになる
+  end
+  bmode = mode
 end
 
 -- 座標変換（LÖVE の love.graphics と同じ形）。どれも、それまでの変換の内側に掛ける
@@ -770,6 +787,7 @@ function host.begin()
   ni = 0
   cr, cg, cb, ca, cpk = 255, 255, 255, 255, WHITE
   gmode = 0
+  kadd, bmode, rmode = 0, "alpha", "alpha"
   ta, tb, tc, td, te, tf = 1, 0, 0, 1, 0, 0
   trot = false
   depth = 0

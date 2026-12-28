@@ -41,6 +41,7 @@ struct ShapeCursor {
 }
 
 /// 同じものを同じブレンドで続けて描く区間。`start` と `quads` は、それぞれの頂点の列での四角形の番号と数。
+/// 図形の混ぜ方は頂点が持つ（render.rs の `KIND_ADD`）ので、図形の区間の `blend` はいつも `Alpha`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub kind: Kind,
@@ -164,6 +165,7 @@ pub struct DrawList {
     pub batch: Batch,
     pub images: Vec<ImageVertex>,
     pub segments: Vec<Segment>,
+    /// 次に渡される画像の混ぜ方。
     blend: Blend,
     shrink: ShrinkPolicy,
     shrink_vertices: Shrinker,
@@ -171,7 +173,7 @@ pub struct DrawList {
     shrink_segments: Shrinker,
 }
 
-/// フレームの始めの状態（`reset` の後と同じ）。今の色は白、混ぜ方は `Blend::Alpha`。
+/// フレームの始めの状態（`reset` の後と同じ）。今の色は白、画像の混ぜ方は `Blend::Alpha`。
 impl Default for DrawList {
     fn default() -> Self {
         Self {
@@ -257,9 +259,13 @@ impl DrawList {
 
     /// 頂点の列の終わりに足した `quads` 個の四角形を、今のブレンドの区間に入れる。
     fn push(&mut self, kind: Kind, start: usize, quads: usize) {
+        let blend = match kind {
+            Kind::Shapes => Blend::Alpha,
+            Kind::Image(_) => self.blend,
+        };
         if let Some(last) = self.segments.last_mut()
             && last.kind == kind
-            && last.blend == self.blend
+            && last.blend == blend
         {
             debug_assert_eq!(last.start + last.quads, start);
             last.quads += quads;
@@ -267,7 +273,7 @@ impl DrawList {
         }
         self.segments.push(Segment {
             kind,
-            blend: self.blend,
+            blend,
             start,
             quads,
         });
@@ -683,6 +689,16 @@ fn check_jit(lua: &Lua) -> mlua::Result<bool> {
     Ok(jit_enabled)
 }
 
+/// 再帰の中にループがある壁紙（`examples/tree.lua`）で、JIT がコンパイルを諦めにくくする（#184）。
+/// 既定（15 と 4）では「loop unroll limit reached」の失敗がたまり、起動ごとに、ずっとインタープリターで
+/// 動く所ができていた。上げるほど、起動直後のコンパイルが長くなる。
+fn tune_jit(lua: &Lua) -> mlua::Result<()> {
+    let jit: Table = lua.globals().get("jit")?;
+    jit.get::<Table>("opt")?
+        .get::<Function>("start")?
+        .call::<()>(("loopunroll=60", "instunroll=16"))
+}
+
 /// サンドボックス: `string.dump` を消し、関数をバイトコードにできないようにする。
 fn remove_string_dump(lua: &Lua) -> mlua::Result<()> {
     let string: Table = lua.globals().get("string")?;
@@ -868,6 +884,7 @@ impl Script {
         // テストのときだけ `Self::jit_enabled` に残す。
         #[cfg_attr(not(test), allow(unused_variables))]
         let jit_enabled = check_jit(&lua)?;
+        tune_jit(&lua)?;
         remove_string_dump(&lua)?;
         seed_random(&lua, seed)?;
         install_print(&lua, output)?;
@@ -1027,6 +1044,7 @@ impl Script {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::{KIND_ADD, KIND_CAPSULE};
 
     fn run(src: &str) -> Result<Script, String> {
         Script::from_source(src, "test", "TEST-1", 1, (800, 600))
@@ -1547,7 +1565,7 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
     }
 
     #[test]
-    fn draw_api_records_vertices_and_blend_segments() {
+    fn draw_api_records_vertices_and_blend_modes() {
         let s = run(r#"
             function draw()
                 clear(0.1, 0.2, 0.3)
@@ -1562,11 +1580,15 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
         let dl = s.frame(1.0 / 30.0).unwrap();
         assert_eq!(dl.clear, Some([0.1, 0.2, 0.3]));
         assert_eq!(dl.batch.quads(), 3);
+        // 混ぜ方は頂点が持ち、変わっても区間を分けない。
+        assert_eq!(dl.segments, vec![seg(Kind::Shapes, Blend::Alpha, 0, 3)]);
+        let kinds: Vec<_> = dl.batch.vertices.chunks(4).map(|q| q[0].param[1]).collect();
         assert_eq!(
-            dl.segments,
-            vec![
-                seg(Kind::Shapes, Blend::Alpha, 0, 1),
-                seg(Kind::Shapes, Blend::Add, 1, 2)
+            kinds,
+            [
+                KIND_CAPSULE,
+                KIND_CAPSULE + KIND_ADD,
+                KIND_CAPSULE + KIND_ADD
             ]
         );
         assert_eq!(dl.batch.vertices[0].color, [255, 0, 0, 128]);
@@ -1801,6 +1823,8 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
                     Some(crate::cli::DEFAULT_MEMORY_LIMIT),
                 )
                 .unwrap_or_else(|e| panic!("{name} を読み込めない: {e}"));
+                // 最適化していないビルドでは、1 フレーム目の JIT のコンパイルに時間がかかる（#184）。
+                s.relax_frame_budget();
                 if let Err(e) = s.frame(1.0 / 60.0) {
                     panic!("{name} の 1 フレーム目でエラーになる: {e}");
                 }
@@ -2039,13 +2063,10 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
         for _ in 0..3 {
             let dl = s.frame(0.0).unwrap();
             assert_eq!(dl.batch.quads(), 8000);
-            assert_eq!(
-                dl.segments,
-                vec![
-                    seg(Kind::Shapes, Blend::Alpha, 0, 5000),
-                    seg(Kind::Shapes, Blend::Add, 5000, 3000)
-                ]
-            );
+            assert_eq!(dl.segments, vec![seg(Kind::Shapes, Blend::Alpha, 0, 8000)]);
+            let add = |v: &Vertex| v.param[1] == KIND_CAPSULE + KIND_ADD;
+            assert!(!dl.batch.vertices[..5000 * 4].iter().any(add));
+            assert!(dl.batch.vertices[5000 * 4..].iter().all(add));
         }
     }
 
@@ -2112,7 +2133,7 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
         /// 呼んだ間に、図形の列の長さが変わったか（`take` か `clear` が動いたか）。
         moved: bool,
         quads: usize,
-        /// 区間の四角形の数の合計。
+        /// 図形の区間の四角形の数の合計。
         segment_quads: usize,
         cleared: bool,
         /// 列の終わりの 10 個が、後から描いた目印の円か。
@@ -2125,7 +2146,7 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
     /// JIT を止める（#142）。
     fn inject(n: usize, call: &str, k: u32) -> Option<Injected> {
         use std::cell::Cell;
-        let s = run(&format!(
+        let s = run_images(&format!(
             r#"
             function draw()
                 for i = 1, {n} do circle(1, 1, 1) end
@@ -2178,7 +2199,12 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
         Some(Injected {
             moved: moved.get(),
             quads: dl.batch.quads(),
-            segment_quads: dl.segments.iter().map(|s| s.quads).sum(),
+            segment_quads: dl
+                .segments
+                .iter()
+                .filter(|s| s.kind == Kind::Shapes)
+                .map(|s| s.quads)
+                .sum(),
             cleared: dl.clear.is_some(),
             markers_last,
         })
@@ -2212,13 +2238,13 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
         assert!(before && after, "n = {n}, {call}: {before} {after}");
     }
 
-    /// `blend` の中（`flush` の途中を含む）のどの命令でエラーが起きても、スクリプトがそれを `pcall` で
+    /// `image` の中（`flush` の途中を含む）のどの命令でエラーが起きても、スクリプトがそれを `pcall` で
     /// 捕まえて描き続けたとき、図形がなくなったり重なったりせず、後から描いた図形が列の終わりに入る（#118）。
     #[test]
     fn errors_caught_mid_flush_keep_the_shape_buffer_consistent() {
         // 確保し直しが起きる数（1500）と起きない数を混ぜる。
         for n in [1500, 2000, 3500, 5000, 7000] {
-            check_injected(n, "blend, 'add'", |r| r.quads == n + 10);
+            check_injected(n, "image, 'a', 0, 0", |r| r.quads == n + 10);
         }
     }
 
@@ -2383,7 +2409,7 @@ function update() t[#t + 1] = string.rep(string.format("%08d", #t), 8 * 1024 * 1
                 seg(Kind::Image(1), Blend::Alpha, 2, 1),
                 seg(Kind::Shapes, Blend::Alpha, 1, 2),
                 seg(Kind::Image(1), Blend::Add, 3, 2),
-                seg(Kind::Shapes, Blend::Add, 3, 1),
+                seg(Kind::Shapes, Blend::Alpha, 3, 1),
             ]
         );
     }

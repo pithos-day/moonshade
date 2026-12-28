@@ -345,3 +345,33 @@ fn regrow_images_segments_cost() {
         }
     }
 }
+
+/// 同じ壁紙を何度も読み込み、1 フレームの時間が起動ごとに分かれないかを見る（#184）。
+/// JIT がコンパイルを諦めた所があると、その回だけ数倍遅くなる。
+#[test]
+#[ignore]
+fn tree_frame_cost_across_loads() {
+    let src = std::fs::read_to_string("examples/tree.lua").unwrap();
+    let mut us: Vec<f64> = (0..48)
+        .map(|_| {
+            let s = Script::from_source(&src, "tree", "B", 1, (1920, 1080)).unwrap();
+            for _ in 0..600 {
+                drop(s.frame(1.0 / 60.0).unwrap());
+            }
+            let t = Instant::now();
+            for _ in 0..200 {
+                drop(s.frame(1.0 / 60.0).unwrap());
+            }
+            t.elapsed().as_secs_f64() * 1e6 / 200.0
+        })
+        .collect();
+    us.sort_by(f64::total_cmp);
+    let slow = us.iter().filter(|v| **v > us[0] * 2.0).count();
+    eprintln!(
+        "tree.lua: min {:.0}, median {:.0}, max {:.0} us/frame, slow {slow}/{}",
+        us[0],
+        us[us.len() / 2],
+        us[us.len() - 1],
+        us.len()
+    );
+}

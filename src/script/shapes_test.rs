@@ -309,6 +309,37 @@ pub(super) mod gpu {
         format!("polygon({})", pts.join(", "))
     }
 
+    /// 1 回の draw call の中で混ぜ方が変わっても、描いた順に、重ね塗りと足し算で混ざる（#184）。
+    #[test]
+    fn blend_modes_mix_in_one_draw_call() {
+        let Some(img) = render(
+            "function draw()
+                clear(0.2, 0.2, 0.2)
+                color(1, 0, 0, 0.5) rect(0, 0, 200, 100)
+                blend('add') color(0, 1, 0, 0.5) rect(0, 0, 100, 200)
+                blend('alpha') color(0, 0, 1, 0.5) rect(50, 50, 100, 100)
+                blend('add') color(1, 1, 1, 1) rect(190, 190, 10, 10)
+            end",
+        ) else {
+            return;
+        };
+        let near = |x, y, want: [f32; 3]| {
+            let got = at(&img, x, y);
+            for c in 0..3 {
+                let d = f32::from(got[c]) - want[c] * 255.0;
+                assert!(d.abs() <= 2.0, "({x}, {y}): {got:?}, want {want:?}");
+            }
+            // 画面のアルファは 1 のまま。
+            assert_eq!(got[3], 255, "({x}, {y})");
+        };
+        near(170, 170, [0.2, 0.2, 0.2]);
+        near(170, 20, [0.6, 0.1, 0.1]);
+        near(20, 170, [0.2, 0.7, 0.2]);
+        near(20, 20, [0.6, 0.6, 0.1]);
+        near(70, 70, [0.3, 0.3, 0.55]);
+        near(195, 195, [1.0, 1.0, 1.0]);
+    }
+
     #[test]
     fn triangle_edges_are_antialiased() {
         // 辺が斜めの三角形。辺のすぐ内側は塗られ、すぐ外側は塗られず、辺の上は中間の値になる。
