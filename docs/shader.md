@@ -95,7 +95,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 - `@iChannel0 bufferA` のように、チャンネルにバッファーの名前（`bufferA`〜`bufferD`）を書く。Image のファイルでも、バッファーのファイルでも書ける。宣言していないバッファーはエラーになる。`bufferA` という名前の画像のファイルは `./bufferA` と書く
 - バッファーのファイルは Shadertoy の Buffer のタブと同じ形（`mainImage` を定義する）で、自分の `@iChannel` を書ける。画像のパスは、そのファイルがあるディレクトリから探す
 - Common のファイルの中身は、すべてのパスの uniform の宣言の後、パスのソースの前に入る（Shadertoy と同じ）。Common のファイルには指定を書けない
-- 毎フレーム、A → B → C → D → Image の順に描く（Cubemap A を使う壁紙では D と Image の間に描く。下の「Cubemap A」を参照。Lua の絵を使う壁紙では A の前に描く。下の「Lua の絵」を参照）。自分より前のバッファーを読むと今のフレームの結果、自分か後ろのバッファーを読むと前のフレームの結果になる（Shadertoy と同じ）
+- 毎フレーム、A → B → C → D → Image の順に描く（変わらないパスは 1 回だけ描く。下の「変わらないパス」を参照。Cubemap A を使う壁紙では D と Image の間に描く。下の「Cubemap A」を参照。Lua の絵を使う壁紙では A の前に描く。下の「Lua の絵」を参照）。自分より前のバッファーを読むと今のフレームの結果、自分か後ろのバッファーを読むと前のフレームの結果になる（Shadertoy と同じ）
 - バッファーの形式は、書かなければ RGBA32F（Shadertoy と同じ）。書いた値はアルファも含めてそのまま残り、0〜1 に丸められない
 - バッファーのサイズは、`scale=` を書かなければ描画するバッファーのピクセル（Image の `iResolution` と同じ）で、出力ごとに持つ。最初と、壁紙を読み直したとき（`iFrame` が 0 に戻る）は (0, 0, 0, 0) から始まる。出力のサイズが変わったときは、重なる範囲（左下から）の中身を写し、ほかは 0 にする
 - オプション（どれも省略できる）:
@@ -135,6 +135,19 @@ Image のファイルの宣言に、バッファーごとに形式と解像度�
 - Cubemap A と Lua の絵には書けない（エラーになる）
 - Shadertoy にはない指定。どちらも書かなければ Shadertoy と同じになる
 - 負荷の目安は #177 の計測（Radeon 780M、1920×1200、計算をほとんどしないバッファー 4 枚）: 書かないと約 12.7ms、`format=rgba16f` で約 4.5ms、`scale=0.5` で約 3.5ms
+
+### 変わらないパス
+
+何度描いても同じ絵になるバッファーと Cubemap A は、最初に 1 回だけ描き、後のフレームでは描かずに使い回す（#189）。動かない背景や、模様を計算した表などを、別のパスに分けておくと軽くなる。例は `examples/planet/`（`sky.glsl` の空）。
+
+次のどれも使わないパスを、変わらないとみなす。1 つでも使えば、毎フレーム描く。
+
+- `iTime`・`iTimeDelta`・`iFrame`・`iFrameRate`・`iMouse`・`iDate`
+- `@iChannel` に指定した、`keyboard`・`audio`・`lua`・自分自身・後に描くパス・変わるパス（読んでいなくても、指定してあれば使うとみなす）
+
+描き直すのは、壁紙を読み直したときと、描画する解像度（出力のサイズや `--scale`）が変わったとき。Image は、いつも毎フレーム描く。
+
+Shadertoy では、動かない絵を `if (iFrame > 0)` で前のフレームから写して軽くすることがある。この書き方は `iFrame` を使うので、毎フレーム写す。写す部分を消すと 1 回だけ描くようになり、もっと軽くなる。
 
 ## キューブマップ
 
@@ -185,7 +198,7 @@ void mainCubemap(out vec4 fragColor, in vec2 fragCoord, in vec3 rayOri, in vec3 
 - `@cubemapA` は Image のファイルにだけ書ける。パスの書き方は画像・バッファーと同じ（Image のファイルがあるディレクトリから）
 - `@iChannel0 cubemapA` のように、チャンネルに `cubemapA` と書く。Image・バッファー・Cubemap A のどのファイルでも書ける。宣言していなければエラーになる。`cubemapA` という名前の画像のファイルは `./cubemapA` と書く
 - Cubemap A のファイルは、Shadertoy の Cubemap A のタブと同じく `mainCubemap(out vec4 fragColor, in vec2 fragCoord, in vec3 rayOri, in vec3 rayDir)` を定義する。自分の `@iChannel` を書ける。画像のパスは、そのファイルがあるディレクトリから探す。Common も、ほかのパスと同じように入る
-- 毎フレーム、6 面すべてに描く。`rayDir` は、描いている画素を `texture(iChannelN, rayDir)` で読むときの向きの単位ベクトル。`rayOri` は (0, 0, 0)（Shadertoy で確かめた値）。`fragCoord` は面の中の画素の位置（0〜1024）
+- 毎フレーム、6 面すべてに描く（変わらないパスは 1 回だけ。下の「変わらないパス」を参照）。`rayDir` は、描いている画素を `texture(iChannelN, rayDir)` で読むときの向きの単位ベクトル。`rayOri` は (0, 0, 0)（Shadertoy で確かめた値）。`fragCoord` は面の中の画素の位置（0〜1024）
 - Cubemap A の中の `iResolution` は、面のサイズではなく、Image と同じ描画するバッファーのサイズになる（Shadertoy と同じ）。ほかの uniform も Image と同じ値
 - 描く順番は Buffer A〜D → Cubemap A → Image。Image から読むと今のフレームの結果、バッファーと Cubemap A 自身から読むと前のフレームの結果になる（Shadertoy で確かめた。Buffer B〜D と Cubemap A の順番は確かめていない）
 - 面のサイズは 1024、形式は RGBA16F（Shadertoy と同じ）。書いた値はアルファも含めてそのまま残り、0〜1 に丸められないが、16 ビットの浮動小数点数なので細かさは約 3 桁（例えば 2048 を超える整数は丸められる）
@@ -193,7 +206,7 @@ void mainCubemap(out vec4 fragColor, in vec2 fragCoord, in vec3 rayOri, in vec3 
 - 読む側の `iChannelResolution` は (1024, 1024, 1)、`textureSize(iChannelN, 0)` は 1024
 - オプションは `filter`（`nearest` / `linear` / `mipmap`、既定 `linear`。Shadertoy と同じ）だけ。`wrap` は面の境目が常につながるので意味がなく（Shadertoy でも clamp しか選べない）、`vflip` はキューブマップにない。どちらも書くとエラーになる
 - `filter=mipmap` で読むときは、描くたびにミップマップを作る。その分 GPU 時間が増える
-- 負荷: 毎フレーム 1024 × 1024 × 6 面（約 630 万画素。1920×1080 の約 3 倍）を描く。1 フレームの GPU 時間の制限（0.25 秒）には Cubemap A を描く時間も含む
+- 負荷: 変わらないパス（上の「変わらないパス」を参照）でなければ、毎フレーム 1024 × 1024 × 6 面（約 630 万画素。1920×1080 の約 3 倍）を描く。1 フレームの GPU 時間の制限（0.25 秒）には Cubemap A を描く時間も含む
 - VRAM: 計算では、1 つの出力あたり、1024 × 1024 × 6 面 × 8 バイトのキューブマップを 2 枚（前のフレームの結果と、今描いている方）で 96MiB。`filter=mipmap` で読むと、さらに約 1/3 増える（どちらも測っていない）
 - Lua の壁紙では使えない
 

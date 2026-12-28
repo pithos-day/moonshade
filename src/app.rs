@@ -300,6 +300,35 @@ impl Pass {
     }
 }
 
+/// 1 回描けば、描画する解像度が変わるまで絵が変わらないパス（#189）。毎フレーム描かなくてよい。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StaticPasses {
+    buffers: [bool; 4],
+    cubemap: bool,
+}
+
+impl StaticPasses {
+    /// 変わらないパスは、フレームごとに変わる uniform も入力も使わず、読むバッファーがどれも、先に描く
+    /// 変わらないパスのもの。自分と後ろのパスは前のフレームの結果を読むので、変わるとみなす。
+    fn find(buffers: &[Option<Pass>; 4], cubemap: Option<&Pass>) -> Self {
+        let mut found = Self::default();
+        let fixed = |p: &Pass, earlier: &[bool; 4]| {
+            !p.program.uses_changing_uniforms()
+                && !p.keyboard.contains(&true)
+                && !p.audio.contains(&true)
+                && p.lua.iter().all(Option::is_none)
+                && p.cubemap.iter().all(Option::is_none)
+                && p.buffer_refs.iter().flatten().all(|(k, _)| earlier[*k])
+        };
+        for (i, p) in buffers.iter().enumerate() {
+            // この時点で true になりうるのは、先に描くバッファーだけ。
+            found.buffers[i] = p.as_ref().is_some_and(|p| fixed(p, &found.buffers));
+        }
+        found.cubemap = cubemap.is_some_and(|p| fixed(p, &found.buffers));
+        found
+    }
+}
+
 /// キーボードの入力と音のテクスチャーと、`@lua` の絵。使わない壁紙では None。
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
@@ -313,6 +342,7 @@ struct Passes {
     image: Pass,
     buffers: [Option<Pass>; 4],
     cubemap: Option<Pass>,
+    fixed: StaticPasses,
 }
 
 impl Passes {
@@ -342,6 +372,7 @@ impl Passes {
         match image {
             Ok(image) => Ok(Self {
                 image,
+                fixed: StaticPasses::find(&buffers, cubemap.as_ref()),
                 buffers,
                 cubemap,
             }),
@@ -411,6 +442,8 @@ struct ShaderState {
     audio: Option<Texture>,
     /// `@lua` の Lua のスクリプトと、その絵のテクスチャー（この出力のもの、#174）。`@lua` のない壁紙では None。
     lua: Option<LuaLayer>,
+    /// 変わらないパス（`Passes::fixed`）を最後に描いた解像度。まだ描いていなければ None（#189）。
+    fixed_drawn: Option<(u32, u32)>,
     started: Instant,
     frame: i32,
     /// `iFrameRate` の値。読み直したら `--fps` の値から数え直す（#87）。
@@ -514,6 +547,9 @@ impl ShaderState {
             audio: self.audio.as_ref(),
             lua: self.lua.as_ref(),
         };
+        // 変わらないパスは、最初と、解像度が変わったときだけ描く（#189）。
+        let skip_fixed = self.fixed_drawn == Some(resolution);
+        let fixed = self.passes.fixed;
         // A → B → C → D → Cubemap A → Image の順に描く。前に描いたパスは今のフレーム、
         // 自分と後ろのパスは前のフレームの結果を読む（Shadertoy と同じ。Cubemap A は #72 で確かめた）。
         for (i, pass) in self.passes.buffers.iter().enumerate() {
@@ -522,6 +558,9 @@ impl ShaderState {
             else {
                 continue;
             };
+            if skip_fixed && fixed.buffers[i] {
+                continue;
+            }
             let b = pass.bindings(channels, Some(set), self.cubemap.as_ref(), inputs);
             // `scale=` で縮小したバッファーの中では、画面の代わりにバッファーのピクセルを単位にする（#177）。
             let size = set.size(i).unwrap_or(resolution);
@@ -533,10 +572,12 @@ impl ShaderState {
             &self.passes.cubemap,
             self.cubemap.as_mut(),
             &self.images.cubemap,
-        ) {
+        ) && !(skip_fixed && fixed.cubemap)
+        {
             let b = pass.bindings(channels, self.buffers.as_ref(), Some(cube), inputs);
             pass.program.draw_cubemap(gl, &u, &b, cube);
         }
+        self.fixed_drawn = Some(resolution);
         // バッファーと Cubemap A は、描き終えると framebuffer を 0 に戻す。
         if let Some(t) = self.image_target {
             unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t)) };
@@ -1278,6 +1319,7 @@ impl App {
             keyboard: made.keyboard,
             audio: made.audio,
             lua: made.lua,
+            fixed_drawn: None,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(self.args.fps),
@@ -2184,6 +2226,7 @@ void mainImage(out vec4 c, in vec2 p) {
             keyboard: None,
             audio: None,
             lua: None,
+            fixed_drawn: None,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(60.0),
@@ -2387,6 +2430,7 @@ void mainImage(out vec4 c, in vec2 p) {
             keyboard: None,
             audio: Some(tex),
             lua: None,
+            fixed_drawn: None,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(60.0),
@@ -2553,6 +2597,7 @@ mod lua_layer_tests {
                 keyboard: None,
                 audio: None,
                 lua: Some(layer),
+                fixed_drawn: None,
                 started: Instant::now(),
                 frame: 0,
                 frame_rate: shader::FrameRate::new(60.0),
@@ -2828,6 +2873,272 @@ void mainCubemap(out vec4 c, in vec2 p, in vec3 o, in vec3 d) { c = texture(iCha
     }
 }
 
+/// 変わらないパスだけを、最初と解像度が変わったときに描くか（#189）。
+#[cfg(test)]
+mod static_pass_tests {
+    use super::*;
+
+    const SIZE: (u32, u32) = (16, 8);
+
+    struct Wall {
+        dir: PathBuf,
+        renderer: Renderer,
+        state: ShaderState,
+        gl: glow::Context,
+        // コンテキストを使い終わるまで持っておく。
+        _egl: khronos_egl::Instance<khronos_egl::Static>,
+    }
+
+    impl Wall {
+        /// `files` を書いた一時ディレクトリの壁紙。GPU を使えなければ None。
+        fn new(name: &str, files: &[(&str, &str)]) -> Option<Self> {
+            let Some((egl, gl)) = crate::gpu_test::context() else {
+                eprintln!("skipped: no surfaceless EGL display");
+                return None;
+            };
+            let dir = std::env::temp_dir().join(format!("moonshade-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (n, src) in files {
+                std::fs::write(dir.join(n), src).unwrap();
+            }
+            let source = Source::open(&dir.join("main.glsl")).unwrap();
+            let files = ShaderFiles::read(&source, source.entry(), &mut vec![]).unwrap();
+            let options = files.buffer_options();
+            let linear = buffers::check_support(&gl, &options).unwrap();
+            let mipmap = files.mipmapped_buffers();
+            let state = ShaderState {
+                passes: Passes::compile(&gl, &files).unwrap(),
+                images: Rc::new(ShaderImages::load(&gl, &source, &files).unwrap()),
+                buffers: Some(BufferSet::new(&gl, SIZE, options, mipmap, linear).unwrap()),
+                cubemap: files
+                    .cubemap
+                    .is_some()
+                    .then(|| CubemapPass::new(&gl, 4, files.mipmapped_cubemap()).unwrap()),
+                image_target: None,
+                timer: None,
+                keyboard: None,
+                audio: None,
+                lua: None,
+                fixed_drawn: None,
+                started: Instant::now(),
+                frame: 0,
+                frame_rate: shader::FrameRate::new(60.0),
+            };
+            Some(Self {
+                dir,
+                renderer: crate::gpu_test::renderer(&egl),
+                state,
+                gl,
+                _egl: egl,
+            })
+        }
+
+        /// 1 フレーム描き、左下の画素を返す。
+        fn draw(&mut self, size: (u32, u32)) -> [u8; 4] {
+            let (state, gl) = (&mut self.state, &self.gl);
+            let out = crate::gpu_test::render(gl, size, || {
+                state.image_target =
+                    unsafe { gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING) };
+                state
+                    .draw(
+                        &mut self.renderer,
+                        &test_frame(size),
+                        &mut OutputStats::default(),
+                    )
+                    .unwrap();
+            });
+            out[..4].try_into().unwrap()
+        }
+
+        /// バッファー `i` の読む方のテクスチャーを、外から白で塗る。描き直されなければ白のまま残る。
+        fn paint_buffer_white(&self, i: usize) {
+            let tex = self.state.buffers.as_ref().unwrap().texture(i).unwrap();
+            self.paint_white(glow::TEXTURE_2D, tex);
+        }
+
+        fn paint_cubemap_white(&self) {
+            let tex = self.state.cubemap.as_ref().unwrap().texture();
+            for face in 0..6 {
+                self.paint_white(glow::TEXTURE_CUBE_MAP_POSITIVE_X + face, tex);
+            }
+        }
+
+        fn paint_white(&self, target: u32, tex: glow::Texture) {
+            let gl = &self.gl;
+            unsafe {
+                let fbo = gl.create_framebuffer().unwrap();
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    target,
+                    Some(tex),
+                    0,
+                );
+                gl.clear_color(1.0, 1.0, 1.0, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.delete_framebuffer(fbo);
+            }
+        }
+    }
+
+    impl Drop for Wall {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const WHITE: [u8; 4] = [255; 4];
+
+    /// 変わらないバッファーは 1 回だけ描き、解像度が変わったら描き直す。
+    #[test]
+    fn fixed_buffer_is_drawn_once_per_resolution() {
+        let Some(mut w) = Wall::new(
+            "fixedbuf",
+            &[
+                (
+                    "main.glsl",
+                    "// @bufferA a.glsl
+// @iChannel0 bufferA filter=nearest
+void mainImage(out vec4 c, in vec2 p) { c = texelFetch(iChannel0, ivec2(0), 0); }",
+                ),
+                (
+                    "a.glsl",
+                    "void mainImage(out vec4 c, in vec2 p) { c = vec4(iResolution.xy / 255.0, 0.0, 1.0); }",
+                ),
+            ],
+        ) else {
+            return;
+        };
+        assert_eq!(w.draw(SIZE), [16, 8, 0, 255]);
+        assert_eq!(w.draw(SIZE), [16, 8, 0, 255]);
+        w.paint_buffer_white(0);
+        assert_eq!(w.draw(SIZE), WHITE);
+        assert_eq!(w.draw((20, 10)), [20, 10, 0, 255]);
+        w.paint_buffer_white(0);
+        assert_eq!(w.draw((20, 10)), WHITE);
+    }
+
+    /// 変わらないバッファーを読む Cubemap A も 1 回だけ描く。
+    #[test]
+    fn fixed_cubemap_is_drawn_once_per_resolution() {
+        let Some(mut w) = Wall::new(
+            "fixedcube",
+            &[
+                (
+                    "main.glsl",
+                    "// @bufferA a.glsl
+// @cubemapA cube.glsl
+// @iChannel0 cubemapA filter=nearest
+void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, vec3(1.0, 0.0, 0.0)); }",
+                ),
+                (
+                    "a.glsl",
+                    "void mainImage(out vec4 c, in vec2 p) { c = vec4(iResolution.x / 255.0, 0.0, 0.0, 1.0); }",
+                ),
+                (
+                    "cube.glsl",
+                    "// @iChannel0 bufferA filter=nearest
+void mainCubemap(out vec4 c, in vec2 p, in vec3 o, in vec3 d) { c = texelFetch(iChannel0, ivec2(0), 0); }",
+                ),
+            ],
+        ) else {
+            return;
+        };
+        assert_eq!(w.draw(SIZE), [16, 0, 0, 255]);
+        w.paint_cubemap_white();
+        assert_eq!(w.draw(SIZE), WHITE);
+        assert_eq!(w.draw((20, 10)), [20, 0, 0, 255]);
+    }
+
+    /// どのパスを変わらないとみなすか。`a` を Buffer A、`b` を Buffer B、`cube` を Cubemap A に書く。
+    #[test]
+    fn passes_that_can_change_are_drawn_every_frame() {
+        const FIXED: &str =
+            "void mainImage(out vec4 c, in vec2 p) { c = vec4(p / iResolution.xy, 0.0, 1.0); }";
+        const CUBE: &str =
+            "void mainCubemap(out vec4 c, in vec2 p, in vec3 o, in vec3 d) { c = vec4(d, 1.0); }";
+        let read = |what: &str| {
+            format!(
+                "// @iChannel0 {what}
+void mainImage(out vec4 c, in vec2 p) {{ c = texelFetch(iChannel0, ivec2(0), 0); }}"
+            )
+        };
+        let uses =
+            |value: &str| format!("void mainImage(out vec4 c, in vec2 p) {{ c = vec4({value}); }}");
+        let find = |a: &str, b: &str, cube: &str| {
+            let w = Wall::new(
+                "fixedfind",
+                &[
+                    (
+                        "main.glsl",
+                        "// @bufferA a.glsl
+// @bufferB b.glsl
+// @cubemapA cube.glsl
+// @lua l.lua
+// @common common.glsl
+void mainImage(out vec4 c, in vec2 p) { c = vec4(iTime); }",
+                    ),
+                    ("a.glsl", a),
+                    ("b.glsl", b),
+                    ("cube.glsl", cube),
+                    ("l.lua", ""),
+                    // 呼ばない関数の中の uniform は、使っていないとみなす。
+                    ("common.glsl", "float unused() { return iTime; }"),
+                ],
+            )?;
+            let f = w.state.passes.fixed;
+            Some([f.buffers[0], f.buffers[1], f.cubemap])
+        };
+        let Some(all) = find(FIXED, &read("bufferA"), CUBE) else {
+            return;
+        };
+        assert_eq!(all, [true, true, true]);
+        for u in [
+            "iTime",
+            "iTimeDelta",
+            "float(iFrame)",
+            "iFrameRate",
+            "iMouse.x",
+            "iDate.w",
+            "unused()",
+        ] {
+            assert_eq!(
+                find(&uses(u), &read("bufferA"), CUBE),
+                Some([false, false, true]),
+                "{u}"
+            );
+        }
+        // 自分・後ろのパス・入力・Lua の絵を読むパスは変わる。
+        for ch in ["bufferA", "bufferB", "keyboard", "audio", "lua"] {
+            assert_eq!(
+                find(&read(ch), FIXED, CUBE),
+                Some([false, true, true]),
+                "{ch}"
+            );
+        }
+        let sky = |ch: &str, read: &str| {
+            format!(
+                "// @iChannel0 {ch}
+void mainCubemap(out vec4 c, in vec2 p, in vec3 o, in vec3 d) {{ c = {read}; }}"
+            )
+        };
+        let own = sky("cubemapA", "texture(iChannel0, d)");
+        assert_eq!(find(FIXED, FIXED, &own), Some([true, true, false]));
+        let from_b = sky("bufferB", "texelFetch(iChannel0, ivec2(0), 0)");
+        assert_eq!(
+            find(FIXED, &uses("iTime"), &from_b),
+            Some([true, false, false])
+        );
+        // バッファーから読む Cubemap A は、前のフレームの結果。
+        let from_cube = "// @iChannel0 cubemapA
+void mainImage(out vec4 c, in vec2 p) { c = texture(iChannel0, vec3(1.0, 0.0, 0.0)); }";
+        assert_eq!(find(from_cube, FIXED, CUBE), Some([false, true, true]));
+    }
+}
+
 /// バッファーの宣言の `format=`・`scale=`（#177）を、アプリと同じ経路で描いて確かめる。
 #[cfg(test)]
 mod buffer_options_tests {
@@ -2878,6 +3189,7 @@ void mainImage(out vec4 c, in vec2 p) {{
             keyboard: None,
             audio: None,
             lua: None,
+            fixed_drawn: None,
             started: Instant::now(),
             frame: 0,
             frame_rate: shader::FrameRate::new(60.0),

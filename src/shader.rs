@@ -524,6 +524,15 @@ impl ShaderProgram {
         }
     }
 
+    /// 時刻・フレーム番号・マウスのように、フレームごとに変わりうる uniform を使うか（#189）。
+    /// 使っていない uniform は、リンクで消えて場所がない。ドライバーが残していれば、使うとみなす。
+    pub fn uses_changing_uniforms(&self) -> bool {
+        let [_res, time, dt, frame, mouse, date, _channel_res, frame_rate] = &self.loc;
+        [time, dt, frame, mouse, date, frame_rate]
+            .iter()
+            .any(|l| l.is_some())
+    }
+
     /// 今の framebuffer に描く。viewport は `u.resolution`。
     pub fn draw(&self, gl: &glow::Context, u: &Uniforms, channels: &Bindings) {
         unsafe {
