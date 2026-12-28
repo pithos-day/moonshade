@@ -1,13 +1,13 @@
 # ほかの壁紙アプリとの比較
 
-moonshade と、ほかの壁紙アプリ（swaybg・mpvpaper・neowall）の負荷を比べる計測の道具。条件と結果は [#182](https://github.com/pithos-day/moonshade/issues/182) にある。
+moonshade と、ほかの壁紙アプリ（swaybg・mpvpaper・neowall）の負荷を比べる計測の道具。結果のまとめは [docs/benchmark.md](../../docs/benchmark.md)、計測の経過は [#182](https://github.com/pithos-day/moonshade/issues/182) にある。
 
 - `scenes/`: 計測用の壁紙。同じ名前の `.lua` と `.glsl` は、同じ絵を描く。`tree` と `aurora` は `examples/` のものを使う
 - `export-frames.patch`: 壁紙を画面なしで描いて、フレームを書き出すテストを足すパッチ（moonshade 1.1.0 用）
 - `make-videos.sh`: 書き出したフレームから、mpvpaper 用の動画（H.264・AV1）を作る
 - `measure.py`: アプリを順に動かして負荷を測る。結果は 1 回の計測ごとに 1 行の JSON
 - `summarize.py`: 結果を Markdown の表にする
-- `results/`: 計測の結果（`measure.py` の出力）
+- `results/`: 計測の結果（`measure.py` の出力）。`2026-12-27.jsonl` は moonshade 1.1.0、`2026-12-28.jsonl` は 1.1.1。動画は、どちらも 1.1.0 で書き出した同じファイル
 
 ## 計測の手順
 
