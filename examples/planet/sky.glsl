@@ -1,6 +1,5 @@
 // examples/planet/main.glsl の Cubemap A。星雲と星の空をキューブマップに描く。
-// 空は動かないので、最初のフレームだけ描き、後のフレームは前のフレームの自分を写す。
-// @iChannel0 cubemapA filter=nearest
+// 時刻やマウスを使わないので、moonshade は最初に 1 回だけ描く。
 
 float hash(vec3 p) {
     p = fract(p * vec3(443.897, 441.423, 437.195));
@@ -28,10 +27,6 @@ float fbm(vec3 p) {
 }
 
 void mainCubemap(out vec4 fragColor, in vec2 fragCoord, in vec3 rayOri, in vec3 rayDir) {
-    if (iFrame > 0) {
-        fragColor = texture(iChannel0, rayDir);
-        return;
-    }
     vec3 d = normalize(rayDir);
     // 星雲: 2 色の雲を重ね、濃い所ほど明るくする。
     float n1 = fbm(d * 2.5);
