@@ -2,18 +2,18 @@
 // ドラッグした所に種をまける。画面の場所によって、育つ模様の形が変わる。
 // Buffer A（a.glsl）と Buffer B（b.glsl）が交互に模様を進め、ここでは色と陰影を付けて表示する。
 // 進め方は common.glsl にまとめてある。
-// @bufferA a.glsl
-// @bufferB b.glsl
+// @bufferA a.glsl format=rgba16f
+// @bufferB b.glsl format=rgba16f
 // @common common.glsl
 // @iChannel0 bufferB filter=linear
-// @moonshade 1
+// @moonshade 1.1
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
     vec2 px = 1.0 / iResolution.xy;
-    float v = texture(iChannel0, uv).g;
+    float v = load(texture(iChannel0, uv)).y;
     // V の濃さの傾きから、盛り上がった面のような陰影を付ける。
-    float dx = texture(iChannel0, uv + vec2(px.x, 0.0)).g - texture(iChannel0, uv - vec2(px.x, 0.0)).g;
-    float dy = texture(iChannel0, uv + vec2(0.0, px.y)).g - texture(iChannel0, uv - vec2(0.0, px.y)).g;
+    float dx = load(texture(iChannel0, uv + vec2(px.x, 0.0))).y - load(texture(iChannel0, uv - vec2(px.x, 0.0))).y;
+    float dy = load(texture(iChannel0, uv + vec2(0.0, px.y))).y - load(texture(iChannel0, uv - vec2(0.0, px.y))).y;
     vec3 n = normalize(vec3(-dx, -dy, 0.04));
     float light = clamp(dot(n, normalize(vec3(-0.5, 0.6, 0.6))), 0.0, 1.0);
 

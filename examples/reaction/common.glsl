@@ -1,5 +1,7 @@
 // examples/reaction/main.glsl の Common。Buffer A（a.glsl）・Buffer B（b.glsl）・Image の先頭に入る。
 // Gray-Scott の反応拡散。r に物質 U、g に物質 V の濃さを入れる。
+// バッファーは RGBA16F にして軽くする。1 段の変化は 16 ビットの細かさより小さいことがあるので、
+// 丸めで落ちる端数を b（U）と a（V）に分けて持つ。端数を捨てると、模様の育ちが遅くなり、途中で止まる。
 
 // 画面の左右で、模様の出方（feed と kill）を少しずつ変える。
 vec2 params(vec2 uv) {
@@ -12,6 +14,15 @@ float rand(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
+vec4 store(vec2 v) {
+    vec2 rounded = unpackHalf2x16(packHalf2x16(v));
+    return vec4(rounded, v - rounded);
+}
+
+vec2 load(vec4 s) {
+    return s.rg + s.ba;
+}
+
 // 前の状態 ch から 1 段進める。最初の数フレームは種をまく。ドラッグした所には V を足す。
 vec4 react(sampler2D ch, vec2 fragCoord) {
     ivec2 size = ivec2(iResolution.xy);
@@ -22,16 +33,16 @@ vec4 react(sampler2D ch, vec2 fragCoord) {
         float r = rand(cell);
         vec2 c = (cell + 0.5) * 40.0;
         float seed = r > 0.82 && length(fragCoord - c) < 6.0 ? 1.0 : 0.0;
-        return vec4(1.0, seed, 0.0, 1.0);
+        return store(vec2(1.0, seed));
     }
     // 3×3 のラプラシアン（端はつながっている）
     vec2 lap = vec2(0.0);
-    vec2 here = texelFetch(ch, p, 0).rg;
+    vec2 here = load(texelFetch(ch, p, 0));
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             float w = x == 0 && y == 0 ? -1.0 : (x == 0 || y == 0 ? 0.2 : 0.05);
             ivec2 q = (p + ivec2(x, y) + size) % size;
-            lap += w * texelFetch(ch, q, 0).rg;
+            lap += w * load(texelFetch(ch, q, 0));
         }
     }
     vec2 fk = params(fragCoord / iResolution.xy);
@@ -40,5 +51,5 @@ vec4 react(sampler2D ch, vec2 fragCoord) {
     u += 1.0 * lap.r - uvv + fk.x * (1.0 - u);
     v += 0.5 * lap.g + uvv - (fk.x + fk.y) * v;
     if (iMouse.z > 0.0 && length(fragCoord - iMouse.xy) < 12.0) v = 0.9;
-    return vec4(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0), 0.0, 1.0);
+    return store(clamp(vec2(u, v), 0.0, 1.0));
 }
