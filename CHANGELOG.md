@@ -2,6 +2,16 @@
 
 版ごとの変更を記録する。版の付け方は [Semantic Versioning](https://semver.org/lang/ja/) に従う。1.0.0 より前は、マイナーバージョンを上げるときに互換性のない変更を含むことがある。互換性を保つ範囲は [docs/compatibility.md](docs/compatibility.md) を参照。
 
+## [1.1.1] - 2026-12-28
+
+### 変更
+
+- 図形の多い Lua の壁紙を軽くした。`blend` を切り替えても 1 回の描画にまとめ、LuaJIT のコンパイルの設定を変えた。`examples/tree.lua` で、CPU 使用率が約 33% から約 8% に、GPU 時間が約半分になった（#185、#186）
+- Lua の図形を塗るシェーダーを軽くした。描かれる絵は変わらない（#187、#191）
+- GLSL の壁紙で、時刻やマウスなどを使わず、毎回同じ絵になるバッファーと Cubemap A を、最初に 1 回だけ描く。`examples/planet/` で、1 フレームの GPU 時間が約 3.8ms から約 0.9ms になった。条件は [docs/shader.md](docs/shader.md#変わらないパス)（#189、#190）
+- `examples/reaction/` のバッファーを `format=rgba16f` にして軽くした。1 フレームの GPU 時間が約 6.2ms から約 2.7ms になった（#187、#188）
+- Lua の壁紙で `blend` だけを呼び続ける無限ループは、0.25 秒の制限ではなく、5 秒の制限（終了コード 3）で止まる（#186）
+
 ## [1.1.0] - 2026-12-25
 
 ### 追加
@@ -69,6 +79,7 @@
 - 出力の小数の倍率（`wp_fractional_scale_v1`）に合わせて描く
 - Lua の壁紙のサンドボックスと、暴走したスクリプトへの制限（読み込み 2 秒・毎フレーム 0.25 秒・1 フレーム 100 万図形、5 秒戻らなければ終了コード 3 で終了）。GLSL の壁紙は 1 フレームの GPU 時間が 0.25 秒を超えたら止める
 
+[1.1.1]: https://github.com/pithos-day/moonshade/releases/tag/v1.1.1
 [1.1.0]: https://github.com/pithos-day/moonshade/releases/tag/v1.1.0
 [1.0.0]: https://github.com/pithos-day/moonshade/releases/tag/v1.0.0
 [0.3.0]: https://github.com/pithos-day/moonshade/releases/tag/v0.3.0
