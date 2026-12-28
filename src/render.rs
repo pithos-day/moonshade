@@ -345,13 +345,15 @@ in vec4 a_color;
 in vec4 a_color2;
 uniform vec2 u_res;
 out vec4 v_geom;
-out vec4 v_param;
-out vec2 v_arc;
-out vec4 v_color;
-out vec4 v_color2;
+out vec3 v_param;
+flat out uint v_kind;
+flat out vec2 v_arc;
+flat out vec4 v_color;
+flat out vec4 v_color2;
 void main() {
     v_geom = vec4(a_local, a_shape);
-    v_param = a_param;
+    v_param = a_param.xzw;
+    v_kind = uint(a_param.y + 0.5);
     // 円弧の角度の幅の半分の (sin, cos)。頂点ごとに 1 回だけ求める。
     v_arc = vec2(sin(a_param.x), cos(a_param.x));
     // グラデーションは、色にアルファを掛けた形で混ぜる（透明へ向かうときに暗い縁ができないように）。
@@ -365,38 +367,37 @@ void main() {
 const FRAG: &str = r#"#version 300 es
 precision highp float;
 in vec4 v_geom;
-in vec4 v_param;
-in vec2 v_arc;
-in vec4 v_color;
-in vec4 v_color2;
+// 多角形の 5 つ目の距離と、グラデーションの座標。
+in vec3 v_param;
+// 図形の中で一定の値は、画素ごとに補間しない（#187）。
+flat in uint v_kind;
+flat in vec2 v_arc;
+flat in vec4 v_color;
+flat in vec4 v_color2;
 out vec4 o_color;
 void main() {
     vec2 p = v_geom.xy;
     vec2 s = v_geom.zw;
-    float kind = floor(v_param.y + 0.5);
-    // 加算の図形はアルファを 0 で出す。下の色が減らず、足し算になる。
-    float add = step(63.5, kind);
-    kind -= 64.0 * add;
-    float transformed = step(31.5, kind);
-    kind -= 32.0 * transformed;
-    float radial = step(15.5, kind);
-    kind -= 16.0 * radial;
+    uint kind = v_kind & 15u;
+    bool radial = (v_kind & 16u) != 0u;
+    bool transformed = (v_kind & 32u) != 0u;
+    bool add = (v_kind & 64u) != 0u;
     // sg は p の各成分の符号。abs(p) で折り返した形の、距離の向き（n）を p の向きに戻すのに使う。
     vec2 sg = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
     float d;
     // n はローカル座標での距離の向き（長さは問わない）。0 なら向きを求めない（多角形）。
     vec2 n = vec2(0.0);
-    if (kind < 0.5) {
+    if (kind == 0u) {
         // カプセル: 長さ s.x の線分を半径 s.y で太らせた形。
         vec2 v = vec2(p.x - clamp(p.x, 0.0, s.x), p.y);
         d = length(v) - s.y;
         n = v;
-    } else if (kind < 1.5) {
+    } else if (kind == 1u) {
         // 回転した矩形: 半分の大きさ s の箱の SDF。
         vec2 q = abs(p) - s;
         d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
         n = sg * (max(q.x, q.y) > 0.0 ? max(q, 0.0) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0)));
-    } else if (kind < 2.5) {
+    } else if (kind == 2u) {
         // 楕円: f = |p / s| - 1 を勾配の長さで割った近似の距離。m で割って値を 1 程度に保つ。
         vec2 q = p / s;
         float k0 = length(q);
@@ -405,7 +406,7 @@ void main() {
         float k1 = length(g);
         d = k1 > 0.0 ? (k0 - 1.0) * k0 * m / k1 : -m;
         n = g;
-    } else if (kind < 3.5) {
+    } else if (kind == 3u) {
         // 円弧: 半径 s.x、太さの半分 s.y、+y を真ん中に角度の幅の半分の (sin, cos) が v_arc。端は丸い。
         vec2 q = vec2(abs(p.x), p.y);
         bool cap = v_arc.y * q.x > v_arc.x * q.y;
@@ -417,16 +418,19 @@ void main() {
         d = max(max(max(p.x, p.y), max(s.x, s.y)), v_param.x);
     }
     float nl = length(n);
-    if (transformed > 0.5 && nl > 0.0) {
+    if (transformed && nl > 0.0) {
         // 距離はローカル座標の単位。1 ピクセル動いたときに距離が変わる量で割って、画面のピクセルに直す。
         // 図形ごとに変換は一定なので、この分岐は図形の中で揃い、微分を使える。
         n /= nl;
         d /= max(length(vec2(dot(n, dFdx(p)), dot(n, dFdy(p)))), 1e-6);
     }
     float a = clamp(0.5 - d, 0.0, 1.0);
-    float t = clamp(radial > 0.5 ? length(v_param.zw) : v_param.z, 0.0, 1.0);
+    // 図形の外の画素は、混ぜても下の色が変わらないので、混ぜる処理ごと省く。
+    if (a <= 0.0) discard;
+    float t = clamp(radial ? length(v_param.yz) : v_param.y, 0.0, 1.0);
     vec4 c = mix(v_color, v_color2, t);
-    o_color = vec4(c.rgb * a, c.a * a * (1.0 - add));
+    // 加算の図形はアルファを 0 で出す。下の色が減らず、足し算になる。
+    o_color = vec4(c.rgb * a, add ? 0.0 : c.a * a);
 }
 "#;
 
