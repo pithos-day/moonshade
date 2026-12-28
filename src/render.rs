@@ -6,7 +6,9 @@
 //! - 楕円・円弧: それぞれの距離（楕円は近似）
 //! - 三角形・凸多角形: 4 つ目の頂点を 3 つ目と重ねて三角形 1 つとして描く。外周の辺までの距離を頂点で補間する
 //!
-//! 頂点はまとめて 1 回の draw call で送る。
+//! 頂点はまとめて 1 回の draw call で送る。混ぜ方（`blend`）も図形の種類に足して（`KIND_ADD`）頂点に持たせ、
+//! 混ぜ方が変わっても draw call を分けない（#184）。色はどちらもアルファを掛けた形で出し、加算の図形は
+//! アルファを 0 にするので、同じブレンドの係数で「重ね塗り」と「足し算」になる。
 //!
 //! 座標変換（`translate`・`rotate`・`scale`）は、頂点の位置だけに掛ける。ローカル座標は変えないので、
 //! 図形は変換どおりの形（円は楕円、線の端は楕円の丸み）になる。距離はローカル座標の単位なので、
@@ -16,7 +18,7 @@
 //! グラデーション（線形・放射状）は、2 つ目の色と、位置から求めた値 t を頂点に持たせて描く。
 //!
 //! 画像（`image`・`subimage`）は別の頂点の形と別のシェーダーで描く（図形の頂点を大きくしないため）。
-//! 画像のテクスチャーは色にアルファを掛けてあるので、ブレンドの係数も図形とは違う。
+//! 画像の混ぜ方は、区間ごとにブレンドの係数で切り替える。
 
 use glow::HasContext;
 
@@ -45,6 +47,9 @@ pub const KIND_RADIAL: f32 = 16.0;
 /// 拡大縮小・回転を含む変換を掛けた図形のとき、図形の種類に足す値。
 #[cfg(test)]
 pub const KIND_TRANSFORMED: f32 = 32.0;
+/// 混ぜ方が `add` の図形のとき、図形の種類に足す値。
+#[cfg(test)]
+pub const KIND_ADD: f32 = 64.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -369,6 +374,9 @@ void main() {
     vec2 p = v_geom.xy;
     vec2 s = v_geom.zw;
     float kind = floor(v_param.y + 0.5);
+    // 加算の図形はアルファを 0 で出す。下の色が減らず、足し算になる。
+    float add = step(63.5, kind);
+    kind -= 64.0 * add;
     float transformed = step(31.5, kind);
     kind -= 32.0 * transformed;
     float radial = step(15.5, kind);
@@ -418,7 +426,7 @@ void main() {
     float a = clamp(0.5 - d, 0.0, 1.0);
     float t = clamp(radial > 0.5 ? length(v_param.zw) : v_param.z, 0.0, 1.0);
     vec4 c = mix(v_color, v_color2, t);
-    o_color = vec4(c.a > 0.0 ? c.rgb / c.a : vec3(0.0), c.a * a);
+    o_color = vec4(c.rgb * a, c.a * a * (1.0 - add));
 }
 "#;
 
@@ -474,7 +482,7 @@ void main() {
 }
 "#;
 
-/// 描く頂点の形。ブレンドの係数も、テクスチャーの色にアルファを掛けてあるかで変わる。
+/// 描く頂点の形。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
     Shapes,
@@ -622,11 +630,7 @@ impl Renderer {
 
     fn apply_blend(&self) {
         unsafe {
-            // 画像のテクスチャーは色にアルファを掛けてあるので、色にはアルファを掛けずに足す。
-            let src = match self.layout {
-                Layout::Shapes => glow::SRC_ALPHA,
-                Layout::Images => glow::ONE,
-            };
+            // 図形も画像も、色にアルファを掛けた形で出す。図形の区間の混ぜ方は、いつも `Alpha`（`Segment`）。
             let dst = match self.blend {
                 Blend::Alpha => glow::ONE_MINUS_SRC_ALPHA,
                 Blend::Add => glow::ONE,
@@ -639,7 +643,8 @@ impl Renderer {
                 // アルファを変えない（背景の上に直接描いたときと同じ色に合成できる）。
                 _ => (glow::ZERO, glow::ONE),
             };
-            self.gl.blend_func_separate(src, dst, src_alpha, dst_alpha);
+            self.gl
+                .blend_func_separate(glow::ONE, dst, src_alpha, dst_alpha);
         }
     }
 
