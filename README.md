@@ -3,7 +3,7 @@
 Lua / GLSL で書けるライブ壁紙。Wayland（wlr-layer-shell）の背景レイヤーに描画する。
 
 Shadertoy 形式の GLSL を、そのまま壁紙にできる。Lua で描いた絵を GLSL で加工・合成することもできる。
-詳しくは[ドキュメント](docs/README.md)を参照。静止画・動画・GLSL の壁紙アプリとの負荷の比較は [docs/benchmark.md](docs/benchmark.md) にある。
+詳しくは[ドキュメント](docs/README.md)を参照。ほかの壁紙アプリとの負荷の比較は [docs/benchmark.md](docs/benchmark.md) にある。
 
 ## ビルド
 

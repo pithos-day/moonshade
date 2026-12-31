@@ -1,8 +1,8 @@
 diff --git a/src/app.rs b/src/app.rs
-index a440efe..c82811a 100644
+index 2efafbf..8aa2748 100644
 --- a/src/app.rs
 +++ b/src/app.rs
-@@ -2964,3 +2964,70 @@ void mainImage(out vec4 c, in vec2 p) {
+@@ -3276,3 +3276,71 @@ void mainImage(out vec4 c, in vec2 p) {
          }
      }
  }
@@ -49,6 +49,7 @@ index a440efe..c82811a 100644
 +            images: Rc::new(ShaderImages::load(&gl, &source, &files).unwrap()),
 +            buffers: None,
 +            cubemap: None,
++            fixed_drawn: None,
 +            image_target: None,
 +            timer: None,
 +            keyboard: None,

@@ -6,6 +6,8 @@
 作業ディレクトリに置くもの:
   moonshade/moonshade  neowall/bin/neowall  scenes/*.lua,*.glsl  videos/*.mp4  still.png
 swaybg と mpvpaper は PATH から使う。niri の上で動かす。
+#195 で足したアプリ（あれば測る）:
+  launch/ の *.sh  bin/（papertoy・wallpaperd・wallpaperd-wamrc）  webp/*.webp  owp/*/scene.wasm  lwe/*/
 """
 
 import argparse
@@ -49,6 +51,17 @@ def conditions(root):
         for codec in ("h264", "av1"):
             video = f"{root}/videos/{scene}.{codec}.mp4"
             result.append((f"{scene}/mpvpaper-{codec}", ["mpvpaper", "-o", MPV_OPTIONS, OUTPUT, video]))
+        # #195 で足したアプリ。作業ディレクトリに置いたものだけ測る。
+        h264, webp, wasm = f"{root}/videos/{scene}.h264.mp4", f"{root}/webp/{scene}.webp", f"{root}/owp/{scene}/scene.wasm"
+        lwe = f"{root}/lwe/{scene}"
+        extra = [
+            ("gslapper", [f"{root}/gslapper.sh", OUTPUT, h264], h264),
+            ("awww", [f"{root}/awww.sh", OUTPUT, webp], webp),
+            ("papertoy", [f"{root}/bin/papertoy", "--output", "0", glsl], glsl),
+            ("openwallpaper", [f"{root}/openwallpaper.sh", OUTPUT, wasm], wasm),
+            ("linux-wallpaperengine", [f"{root}/lwe.sh", OUTPUT, lwe], lwe),
+        ]
+        result += [(f"{scene}/{app}", cmd) for app, cmd, scene_file in extra if os.path.exists(cmd[0]) and os.path.exists(scene_file)]
     return result
 
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # 使い方: make-videos.sh <保存先>
 # moonshade で描いた絵（1920x1200・60 fps・60 秒）を、H.264 と AV1 の動画にする。
-# 前もって export-frames.patch を v1.1.0 に当てておく（`git apply bench/compare/export-frames.patch`）。
+# 前もって export-frames.patch を当てておく（`git apply bench/compare/export-frames.patch`）。
 # 1 つできるたびに「<名前>」を 1 行、失敗したら「FAIL <名前>」を標準出力に出す。
 set -eu
 cd "$(dirname "$0")/../.."

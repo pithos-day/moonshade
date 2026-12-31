@@ -1,16 +1,17 @@
 # ほかの壁紙アプリとの負荷の比較
 
-moonshade と、静止画・動画・GLSL の壁紙アプリの負荷を、同じ PC で測って比べた結果。moonshade の開発者が 2026-12-28 に測った。計測の経過は [#182](https://github.com/pithos-day/moonshade/issues/182)、道具と生データは [`bench/compare/`](../bench/compare/README.md) にある。
+moonshade と、ほかの方式の壁紙アプリ（静止画・動画・アニメーション画像・GLSL・WASM）の負荷を、同じ PC で測って比べた結果。moonshade の開発者が 2026-12-28 と 2026-12-31 に測った。計測の経過は [#182](https://github.com/pithos-day/moonshade/issues/182) と [#195](https://github.com/pithos-day/moonshade/issues/195)、道具と生データは [`bench/compare/`](../bench/compare/README.md) にある。
 
 ## 分かったこと
 
 負荷の低い方式は、絵の種類で変わる。
 
-- 単色の背景に図形を描く絵（`geometry`・`tree`）は、moonshade の Lua がいちばん低い。図形が少なければ 6.1 W、1,500 個ほどでも 6.7 W で、同じ絵の動画は 9.8〜10.5 W
-- 画面全体を塗る簡単な絵（`glow`）は、GLSL（6.7〜6.8 W）と moonshade の Lua（7.0 W）の差が小さい。どちらも動画（10.4 W）より低い
-- 全ピクセルで重い計算をする絵（`aurora`）は、GLSL（約 13.5 W）より、動画にして流すほう（約 10.5 W）が低い
-- 同じ GLSL なら、moonshade と neowall の電力の差は 0.2 W 以下で、ほぼ同じ
+- 単色の背景に図形を描く絵（`geometry`・`tree`）は、比べた中で moonshade の Lua がいちばん低い（6.1〜6.8 W）。次は openwallpaper（7.3〜7.7 W）で、`tree` のアプリの CPU は openwallpaper のほうが低い。awww は 8.2〜8.4 W、動画は 9.8〜11.4 W
+- 画面全体を塗る簡単な絵（`glow`）は、moonshade と neowall の GLSL（6.7〜6.9 W）が低く、moonshade の Lua（7.0 W）との差は小さい。papertoy は 7.7 W、linux-wallpaperengine は 8.2 W、awww と動画は 10 W 以上
+- 全ピクセルで重い計算をする絵（`aurora`）は、前もって描いた絵を流すほうが低い。awww は 9.1 W、mpvpaper の動画は約 10.5 W で、GLSL は 13.5〜15.1 W
+- 同じ GLSL なら、moonshade と neowall の電力はほぼ同じ（差は 0.2 W 以下）で、papertoy と linux-wallpaperengine はそれより 0.8〜1.3 W 高い
 - 動く壁紙は、どれも静止画（3.8 W）より 2 W 以上高い
+- どれも、壁紙だけを画面に出したときの値。バーやウィンドウがあると、差は変わりうる（[「読むときの注意」](#読むときの注意)）
 
 ## 結果
 
@@ -68,13 +69,60 @@ moonshade と、静止画・動画・GLSL の壁紙アプリの負荷を、同�
 | mpvpaper（H.264） | 10.51（10.29〜10.63） | +6.77 | 9.8 | 24 | 109 |
 | mpvpaper（AV1） | 10.46（10.34〜10.73） | +6.73 | 10.2 | 24 | 80 |
 
+## 追加で比べた結果
+
+ほかの方式のアプリとの比較を、2026-12-31 から翌日にかけて測った。日が違うと同じ条件でも 0.1〜0.3 W ほどずれたので、moonshade も同じ日に測り直した値と比べる。この日の壁紙なしは 3.77 W（3.75〜3.90）。
+
+### 図形が少ない絵（`geometry`）
+
+| アプリ | 電力（W） | 壁紙なしとの差（W） | アプリの CPU（%） | GPU（%） | メモリー（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| moonshade（Lua） | 6.28（6.06〜6.37） | +2.52 | 4.1 | 2 | 43 |
+| openwallpaper（WASM） | 7.31（7.24〜7.62） | +3.50 | 4.5 | 6 | 45 |
+| papertoy（GLSL） | 14.95（14.87〜15.05） | +11.15 | 3.0 | 69 | 39 |
+| linux-wallpaperengine（GLSL） | 15.25（15.16〜15.26） | +11.40 | 6.4 | 69 | 127 |
+| awww（WebP） | 8.17（8.14〜8.26） | +4.42 | 8.9 | 4 | 39 |
+| gSlapper（H.264） | 11.16（11.11〜11.21） | +7.41 | 40.3 | 10 | 80 |
+
+### 画面全体を塗る簡単な絵（`glow`）
+
+| アプリ | 電力（W） | 壁紙なしとの差（W） | アプリの CPU（%） | GPU（%） | メモリー（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| moonshade（GLSL） | 6.87（6.73〜7.00） | +3.10 | 4.0 | 5 | 42 |
+| papertoy（GLSL） | 7.66（7.57〜7.77） | +3.88 | 2.9 | 9 | 39 |
+| linux-wallpaperengine（GLSL） | 8.17（8.06〜8.27） | +4.39 | 7.0 | 16 | 127 |
+| awww（WebP） | 10.27（10.22〜10.52） | +6.50 | 20.0 | 4 | 435 |
+| gSlapper（H.264） | 11.43（11.30〜11.54） | +7.57 | 39.2 | 9 | 80 |
+
+### 図形が多い絵（`tree`）
+
+| アプリ | 電力（W） | 壁紙なしとの差（W） | アプリの CPU（%） | GPU（%） | メモリー（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| moonshade（Lua） | 6.83（6.70〜7.12） | +3.04 | 8.4 | 3 | 45 |
+| openwallpaper（WASM） | 7.68（7.62〜7.74） | +3.93 | 5.8 | 8 | 45 |
+| awww（WebP） | 8.40（8.39〜8.46） | +4.63 | 9.7 | 4 | 87 |
+| gSlapper（H.264） | 11.39（11.29〜11.45） | +7.59 | 39.7 | 10 | 81 |
+
+### 全ピクセルで重い計算をする絵（`aurora`）
+
+| アプリ | 電力（W） | 壁紙なしとの差（W） | アプリの CPU（%） | GPU（%） | メモリー（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| moonshade（GLSL） | 13.81（13.73〜14.00） | +10.04 | 3.6 | 58 | 42 |
+| papertoy（GLSL） | 14.64（14.55〜14.69） | +10.81 | 3.0 | 62 | 39 |
+| linux-wallpaperengine（GLSL） | 15.05（14.96〜15.14） | +11.23 | 6.5 | 66 | 128 |
+| awww（WebP） | 9.12（8.91〜9.20） | +5.30 | 14.1 | 4 | 213 |
+| gSlapper（H.264） | 11.42（11.29〜11.47） | +7.66 | 39.3 | 9 | 80 |
+
 ## 条件
 
 - PC: Ryzen 7 250（内蔵 GPU の Radeon 780M）のノート PC、画面は 1920x1200・60 Hz
 - OS など: Void Linux、Linux 6.18.68、Mesa 26.2.8、niri 26.04
-- アプリ: moonshade 1.1.1、swaybg 1.2.2、neowall 0.11.1、mpvpaper 1.8（mpv 0.42.0）
+- アプリ: moonshade 1.1.1、swaybg 1.2.2、neowall 0.11.1、mpvpaper 1.8（mpv 0.42.0）、awww 0.12.1（旧 swww）、gSlapper 1.6.0、papertoy 0.1.1、openwallpaper（コミット e854dbb）、linux-wallpaperengine（コミット a0ddce5）
 - 動く壁紙は、どれも 1920x1200・60 fps で動かした
-- moonshade と neowall には、同じ GLSL のファイルを渡した
+- moonshade・neowall・papertoy には、同じ GLSL のファイルを渡した。linux-wallpaperengine には、同じ GLSL を自作のシーンに包んで渡した
+- openwallpaper の壁紙は、moonshade の開発者が Lua 版と同じ計算を C で書いて移植したもの（[ソース](../bench/compare/scenes/openwallpaper)）。書き方で負荷は変わりうる
+- awww には、同じ絵の 5 秒分を可逆の WebP にして渡し、ループさせた。全フレームをメモリーに持つので、長くするとメモリーは増える
+- gSlapper は、既定の上限の 30 fps を 60 fps に上げた。linux-wallpaperengine は、`--fps 60` では 60 fps に届かないので、上限を上げて画面の 60 Hz に合わせた
 - 動画は、moonshade で描いた同じ絵を 1920x1200・60 fps・60 秒で書き出したもの。VA-API でハードウェアデコードした。エンコードの設定は [`make-videos.sh`](../bench/compare/make-videos.sh) にある
 - 画面の明るさと電源プロファイルは固定し、バッテリーで動かした。電力はバッテリーの放電の値
 - 1 つの条件につき、切り替えてから 60 秒待った後の 60 秒を測った。これを、条件の順番を変えて 5 回くり返した
@@ -82,6 +130,7 @@ moonshade と、静止画・動画・GLSL の壁紙アプリの負荷を、同�
 
 ## 読むときの注意
 
+- 計測中は、壁紙だけを画面に出した。このとき niri は、moonshade・neowall・linux-wallpaperengine の絵を合成せず、そのまま画面に出していたとみられる（niri の GPU 使用が 0% だった）。mpvpaper・gSlapper・papertoy・openwallpaper・awww では、niri の合成に GPU を 3〜7% 使った。Waybar を出すと、試した moonshade・neowall・openwallpaper・awww のどれでも合成に 3〜7% 使った。普段の使い方では、この分の差は縮まりうる（そのときの電力は測っていない）
 - PC 1 台だけの結果。外付けの GPU や、ほかの解像度・fps では、順番も差も変わりうる
 - 同じ条件の 5 回の電力でも、最大で約 0.5 W の幅がある。それより小さい差は、はっきりした差とは言えない
 - GPU の使用率は、クロックによって変わる。仕事の量の比としては読めない
