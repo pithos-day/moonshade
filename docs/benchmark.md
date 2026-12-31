@@ -1,17 +1,17 @@
 # ほかの壁紙アプリとの負荷の比較
 
-moonshade と、ほかの方式の壁紙アプリ（静止画・動画・アニメーション画像・GLSL・WASM）の負荷を、同じ PC で測って比べた結果。moonshade の開発者が 2026-12-28 と 2026-12-31 に測った。計測の経過は [#182](https://github.com/pithos-day/moonshade/issues/182) と [#195](https://github.com/pithos-day/moonshade/issues/195)、道具と生データは [`bench/compare/`](../bench/compare/README.md) にある。
+moonshade と、ほかの方式の壁紙アプリ（静止画・動画・アニメーション画像・GLSL・WASM）の負荷を、同じ PC で測って比べた結果。moonshade の開発者が 2026-12-28 から 2027-01-01 に測った。計測の経過は [#182](https://github.com/pithos-day/moonshade/issues/182) と [#195](https://github.com/pithos-day/moonshade/issues/195)、道具と生データは [`bench/compare/`](../bench/compare/README.md) にある。
 
 ## 分かったこと
 
 負荷の低い方式は、絵の種類で変わる。
 
-- 単色の背景に図形を描く絵（`geometry`・`tree`）は、比べた中で moonshade の Lua がいちばん低い（6.1〜6.8 W）。次は openwallpaper（7.3〜7.7 W）で、`tree` のアプリの CPU は openwallpaper のほうが低い。awww は 8.2〜8.4 W、動画は 9.8〜11.4 W
+- 単色の背景に図形を描く絵（`geometry`・`tree`）は、moonshade の Lua と openwallpaper が低い。壁紙だけを画面に出したときは moonshade（6.1〜6.8 W）のほうが低いが、Waybar を出すとほぼ同じになる（`geometry` は 7.3 W と 7.3 W、`tree` は 7.8 W と 7.8 W）。awww と動画は、これより高い
 - 画面全体を塗る簡単な絵（`glow`）は、moonshade と neowall の GLSL（6.7〜6.9 W）が低く、moonshade の Lua（7.0 W）との差は小さい。papertoy は 7.7 W、linux-wallpaperengine は 8.2 W、awww と動画は 10 W 以上
 - 全ピクセルで重い計算をする絵（`aurora`）は、前もって描いた絵を流すほうが低い。awww は 9.1 W、mpvpaper の動画は約 10.5 W で、GLSL は 13.5〜15.1 W
 - 同じ GLSL なら、moonshade と neowall の電力はほぼ同じ（差は 0.2 W 以下）で、papertoy と linux-wallpaperengine はそれより 0.8〜1.3 W 高い
 - 動く壁紙は、どれも静止画（3.8 W）より 2 W 以上高い
-- どれも、壁紙だけを画面に出したときの値。バーやウィンドウがあると、差は変わりうる（[「読むときの注意」](#読むときの注意)）
+- Waybar と書いていない値は、壁紙だけを画面に出したときのもの。Waybar を出すと、moonshade の電力は約 1 W 上がる（[「Waybar を出したときの結果」](#waybar-を出したときの結果)）
 
 ## 結果
 
@@ -113,6 +113,24 @@ moonshade と、ほかの方式の壁紙アプリ（静止画・動画・アニ�
 | awww（WebP） | 9.12（8.91〜9.20） | +5.30 | 14.1 | 4 | 213 |
 | gSlapper（H.264） | 11.42（11.29〜11.47） | +7.66 | 39.3 | 9 | 80 |
 
+### Waybar を出したときの結果
+
+壁紙だけを画面に出すと、niri は moonshade の絵を合成せず、そのまま画面に出していたとみられる（niri の GPU 使用が 0% だった）。バーがあると合成が入るので、Waybar を出したままでも測った（2027-01-01、5 回）。
+
+| アプリ | 絵 | 壁紙だけ（W） | Waybar あり（W） |
+| --- | --- | ---: | ---: |
+| 壁紙なし | − | 3.77（3.75〜3.90） | 3.83（3.82〜3.88） |
+| moonshade（Lua） | `geometry` | 6.28（6.06〜6.37） | 7.25（7.01〜7.42） |
+| openwallpaper（WASM） | `geometry` | 7.31（7.24〜7.62） | 7.32（7.28〜7.39） |
+| awww（WebP） | `geometry` | 8.17（8.14〜8.26） | 8.27（8.22〜8.41） |
+| moonshade（Lua） | `tree` | 6.83（6.70〜7.12） | 7.84（7.60〜8.03） |
+| openwallpaper（WASM） | `tree` | 7.68（7.62〜7.74） | 7.76（7.69〜7.77） |
+| awww（WebP） | `tree` | 8.40（8.39〜8.46） | 8.56（8.44〜8.68） |
+
+- moonshade は約 1.0 W 上がった。openwallpaper と awww は、Waybar がなくても合成されていたので、0.2 W 以内しか変わらない
+- moonshade と openwallpaper の差は 0.1 W 以下で、5 回の範囲も重なる
+- awww は、moonshade より 0.7〜1.0 W 高い
+
 ## 条件
 
 - PC: Ryzen 7 250（内蔵 GPU の Radeon 780M）のノート PC、画面は 1920x1200・60 Hz
@@ -130,7 +148,7 @@ moonshade と、ほかの方式の壁紙アプリ（静止画・動画・アニ�
 
 ## 読むときの注意
 
-- 計測中は、壁紙だけを画面に出した。このとき niri は、moonshade・neowall・linux-wallpaperengine の絵を合成せず、そのまま画面に出していたとみられる（niri の GPU 使用が 0% だった）。mpvpaper・gSlapper・papertoy・openwallpaper・awww では、niri の合成に GPU を 3〜7% 使った。Waybar を出すと、試した moonshade・neowall・openwallpaper・awww のどれでも合成に 3〜7% 使った。普段の使い方では、この分の差は縮まりうる（そのときの電力は測っていない）
+- Waybar を出した計測のほかは、壁紙だけを画面に出した。このとき niri の GPU 使用は、moonshade・neowall・linux-wallpaperengine で 0%、mpvpaper・gSlapper・papertoy・openwallpaper・awww で 3〜7% だった。バーを出す普段の使い方では、0% だった 3 つと、ほかのアプリとの差は、この分だけ変わりうる。Waybar を出した電力は、上の表の 3 つのアプリだけで測った
 - PC 1 台だけの結果。外付けの GPU や、ほかの解像度・fps では、順番も差も変わりうる
 - 同じ条件の 5 回の電力でも、最大で約 0.5 W の幅がある。それより小さい差は、はっきりした差とは言えない
 - GPU の使用率は、クロックによって変わる。仕事の量の比としては読めない

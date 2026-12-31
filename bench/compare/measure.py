@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """壁紙アプリの負荷を測り、1 回の計測を 1 行の JSON にして書き足す。標準ライブラリーだけで動く。
 
-使い方: measure.py --root <作業ディレクトリ> --out <結果.jsonl> [--rounds 5] [--seconds 60] [--only 名前,...]
+使い方: measure.py --root <作業ディレクトリ> --out <結果.jsonl> [--rounds 5] [--seconds 60] [--only 名前,...] [--keep-waybar]
 
 作業ディレクトリに置くもの:
   moonshade/moonshade  neowall/bin/neowall  scenes/*.lua,*.glsl  videos/*.mp4  still.png
@@ -202,15 +202,16 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--only")
+    parser.add_argument("--keep-waybar", action="store_true", help="Waybar を止めずに測る")
     args = parser.parse_args()
     runs = conditions(os.path.abspath(args.root))
     if args.only:
         runs = [r for r in runs if r[0] in args.only.split(",")]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 
-    # 常用の壁紙と Waybar を止め、終わったら同じコマンドで戻す。
+    # 常用の壁紙と（--keep-waybar がなければ）Waybar を止め、終わったら同じコマンドで戻す。
     stopped = []
-    for name in ("moonshade", "waybar"):
+    for name in ("moonshade",) if args.keep_waybar else ("moonshade", "waybar"):
         for pid in subprocess.run(["pgrep", "-x", name], capture_output=True, text=True).stdout.split():
             stopped.append(read(f"/proc/{pid}/cmdline").strip("\0").split("\0"))
             os.kill(int(pid), signal.SIGTERM)

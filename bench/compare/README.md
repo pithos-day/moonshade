@@ -11,7 +11,7 @@ moonshade と、ほかの壁紙アプリの負荷を比べる計測の道具。�
 - `make-webp.sh`: 同じように、awww 用の WebP を作る
 - `measure.py`: アプリを順に動かして負荷を測る。結果は 1 回の計測ごとに 1 行の JSON
 - `summarize.py`: 結果を Markdown の表にする
-- `results/`: 計測の結果（`measure.py` の出力）。`2026-12-27.jsonl` は moonshade 1.1.0、`2026-12-28.jsonl` は 1.1.1、`2026-12-31.jsonl` は 1.1.1 と #195 のアプリ。動画は、どれも 1.1.0 で書き出した同じファイル
+- `results/`: 計測の結果（`measure.py` の出力）。`2026-12-27.jsonl` は moonshade 1.1.0、`2026-12-28.jsonl` は 1.1.1、`2026-12-31.jsonl` は 1.1.1 と #195 のアプリ。`2027-01-01-waybar.jsonl` は、Waybar を出したまま（`--keep-waybar`）測ったもの。動画は、どれも 1.1.0 で書き出した同じファイル
 
 ## 計測の手順
 
@@ -33,4 +33,4 @@ moonshade と、ほかの壁紙アプリの負荷を比べる計測の道具。�
    python3 summarize.py result.jsonl
    ```
 
-`measure.py` は、計測の間だけ常用の moonshade と Waybar を止め、画面の倍率を 1 にし、AC アダプターを挿したままバッテリーで動かす。終わったら元に戻す。`BAT0`・`card0`・`eDP-1` などの名前は、計測機に合わせて書き換える。
+`measure.py` は、計測の間だけ常用の moonshade と Waybar（`--keep-waybar` を付けると止めない）を止め、画面の倍率を 1 にし、AC アダプターを挿したままバッテリーで動かす。終わったら元に戻す。`BAT0`・`card0`・`eDP-1` などの名前は、計測機に合わせて書き換える。
